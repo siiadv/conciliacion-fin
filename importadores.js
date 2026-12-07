@@ -149,7 +149,32 @@
   /* ---------- Excel ---------- */
   async function readBook(file) {
     if (!window.XLSX) throw new Error("No se pudo cargar la librería de Excel (requiere internet)");
+    if (/\.(csv|txt)$/i.test(file.name)) { // CSV propio: separador ; o , y campos entre comillas con saltos de línea
+      const rows = csvRows(await textoDe(file)).map(r => r.map(v => /^-?\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : v === "" ? null : v));
+      return {SheetNames: ["CSV"], Sheets: {CSV: XLSX.utils.aoa_to_sheet(rows)}};
+    }
     return XLSX.read(await file.arrayBuffer(), {cellDates: true});
+  }
+  async function textoDe(file) {
+    const buf = await file.arrayBuffer();
+    let t = new TextDecoder("utf-8").decode(buf);
+    if (t.includes("\uFFFD")) t = new TextDecoder("windows-1252").decode(buf);
+    return t.replace(/^\uFEFF/, "");
+  }
+  function csvRows(t) {
+    const muestra = t.split(/\r?\n/).slice(0, 15).join("\n"), cuenta = c => muestra.split(c).length;
+    const sep = cuenta(";") > cuenta(",") ? ";" : cuenta("\t") > cuenta(",") ? "\t" : ",";
+    const out = []; let row = [], cel = "", q = false;
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (q) { if (ch === '"') { if (t[i + 1] === '"') { cel += '"'; i++; } else q = false; } else cel += ch; continue; }
+      if (ch === '"') q = true;
+      else if (ch === sep) { row.push(cel); cel = ""; }
+      else if (ch === "\n" || ch === "\r") { if (ch === "\r" && t[i + 1] === "\n") i++; row.push(cel); out.push(row); row = []; cel = ""; }
+      else cel += ch;
+    }
+    if (cel !== "" || row.length) { row.push(cel); out.push(row); }
+    return out.filter(r => r.some(v => v !== ""));
   }
   function sheetRows(ws) { return XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: null}); }
   function findHeader(rows, must) {
@@ -263,11 +288,74 @@
   }
 
   // viajes de Cabify o Uber ("Cabify clasificado" / "Uber clasificado": hojas Consumption reports y PARAMS)
+  // número con punto o coma decimal ("4718.00", "4.718,00", "13293")
+  function numAny(v) {
+    if (typeof v === "number") return v;
+    let t = String(v ?? "").replace(/[^\d.,-]/g, "");
+    if (!t) return NaN;
+    const c = t.lastIndexOf(","), d = t.lastIndexOf(".");
+    if (c > d) t = t.replace(/\./g, "").replace(",", "."); else if (c >= 0) t = t.replace(/,/g, "");
+    return parseFloat(t);
+  }
+  // fecha de Uber: viene mes/día (11/17/2026) o mes-día (11-03-2026); si es ambigua se prefiere la que cae en el mes que se carga
+  function fechaMD(v) {
+    if (v instanceof Date) return dmy(v);
+    const m = String(v || "").trim().match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+    if (!m) { const iso = String(v || "").match(/^(\d{4}-\d\d-\d\d)/); return iso ? iso[1] : ""; }
+    const a = +m[1], b = +m[2], mes = +D.periodo.slice(5, 7);
+    const [mm, dd] = a > 12 ? [b, a] : b > 12 ? [a, b] : a === mes ? [a, b] : b === mes ? [b, a] : [a, b];
+    return `${m[3]}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+  }
+  // persona → centro de costo, tomado de los "clasificado" importados antes (hoja PARAMS)
+  function paramsGuardados() {
+    const P = {}, PRE = "gastosTCprod:imports:", ks = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(PRE)) ks.push(k); }
+    for (const k of ks.sort()) { const I = leerImp(k.slice(PRE.length)); for (const x of Object.values(I.movilidad || {})) Object.assign(P, x.params || {}); }
+    return Object.assign(P, ...Object.values(IMP.movilidad || {}).map(x => x.params || {}));
+  }
+  const CTA_MOVILIDAD = "5-1-01-72"; // Taxi y Movilización, la cuenta que usan los "clasificado"
+  // reporte original de Uber (CSV de transacciones) o de Cabify (invoice en CSV o XLS)
+  function movilidadCruda(rows, kind, nombre) {
+    const hi = rows.findIndex(r => r && r.some(c => ["CODIGO TICKET", "ID. DE VIAJE/PEDIDO"].includes(norm(c))));
+    if (hi < 0) return null;
+    const h = rows[hi].map(norm), col = (...ks) => { for (const k of ks) { const i = h.indexOf(k); if (i >= 0) return i; } return -1; };
+    const esCabify = h.includes("CODIGO TICKET");
+    if (esCabify !== (kind === "CABIFY")) throw new Error(`${nombre}: este archivo es de ${esCabify ? "Cabify" : "Uber"}. Impórtalo en la fila "Viajes ${esCabify ? "Cabify" : "Uber"}".`);
+    const P = paramsGuardados(), out = [];
+    if (esCabify) {
+      const c = {code: col("CODIGO TICKET"), sol: col("SOLICITADO POR"), pas: col("PASAJERO"), tot: col("PRECIO TOTAL TRAS DESCUENTO"), imp: col("IMPORTE"), mon: col("DIVISA"), f: col("HORA DE INICIO DEL VIAJE"), est: col("ESTADO FINAL")};
+      for (const r of rows.slice(hi + 1)) {
+        const code = val(r, c.code); if (!code) continue;
+        const monto = numAny(val(r, c.tot) ?? val(r, c.imp)); if (!(monto > 0)) continue;
+        const persona = val(r, c.sol) || val(r, c.pas);
+        out.push({code: String(code), persona, monto, moneda: val(r, c.mon) || "CLP", cuenta: CTA_MOVILIDAD, cc: P[norm(persona)] || null, en_tc: null, fuente: kind,
+          fecha: String(val(r, c.f) || "").slice(0, 10), estado: val(r, c.est)});
+      }
+    } else {
+      const c = {code: col("ID. DE VIAJE/PEDIDO"), n: col("NOMBRE"), a: col("APELLIDO"), t: col("TIPO DE TRANSACCION"), m: col("MONTO DE LA TRANSACCION (MONEDA LOCAL)"), mon: col("CODIGO DE LA MONEDA LOCAL"),
+        clp: col("MONTO DE LA TRANSACCION CLP"), f: col("FECHA DE PEDIDO (LOCAL)", "FECHA DEL PEDIDO (UTC)"), gc: col("CODIGO DE GASTOS"), nota: col("NOTA DE GASTOS")};
+      for (const r of rows.slice(hi + 1)) {
+        const code = val(r, c.code), tipo = String(val(r, c.t) || "");
+        if (!code || /PAYMENT|PAGO/i.test(tipo)) continue; // la fila "Payment" es el pago a Uber, no un viaje
+        const monto = numAny(val(r, c.m)); if (!(monto > 0)) continue;
+        const persona = [val(r, c.n), val(r, c.a)].filter(Boolean).join(" ");
+        out.push({code: String(code), persona, monto, moneda: val(r, c.mon) || "CLP", monto_clp: numAny(val(r, c.clp)) || null, cuenta: CTA_MOVILIDAD, cc: P[norm(persona)] || null, en_tc: null, fuente: kind,
+          fecha: fechaMD(val(r, c.f)), tipo, glosa: [val(r, c.gc), val(r, c.nota)].filter(x => x && !/^[-\s]*$/.test(String(x))).join(" · ")});
+      }
+    }
+    if (!out.length) throw new Error(nombre + ": no encontré viajes con monto en el archivo");
+    return out;
+  }
+
   async function parseMovilidad(file, kind) {
     const wb = await readBook(file);
     const hoja = nom => { const n = wb.SheetNames.find(x => norm(x) === norm(nom)); return n ? sheetRows(wb.Sheets[n]) : null; };
     const cons = hoja("Consumption reports");
-    if (!cons) throw new Error(file.name + ": no encontré la hoja \"Consumption reports\" del reporte clasificado");
+    if (!cons) {
+      for (const n of wb.SheetNames) { const r = movilidadCruda(sheetRows(wb.Sheets[n]), kind, file.name); if (r) return r; }
+      throw new Error(file.name + `: no reconozco el formato. Se espera el "${kind === "UBER" ? "Uber" : "Cabify"} clasificado" (hoja Consumption reports) o el reporte original ` +
+        (kind === "UBER" ? "de transacciones de Uber (CSV)." : "de Cabify (invoice en CSV o XLS)."));
+    }
     const params = {};
     for (const r of hoja("PARAMS") || []) if (r && r[1] && r[2]) params[norm(r[1])] = r[2];
     const U = kind === "UBER", out = [];
@@ -278,6 +366,7 @@
       out.push({code: r[0], persona: r[1], monto, moneda: U ? r[3] || "CLP" : "CLP", cuenta: U ? r[4] : r[3], cc: (U ? r[6] : r[5]) || params[norm(r[1])] || null,
         en_tc: U ? null : r[6] ?? null, fuente: kind});
     }
+    out.params = params;
     return out;
   }
 
@@ -506,8 +595,11 @@
     async movilidad(file, kind) {
       const rows = await parseMovilidad(file, kind);
       const aceptado = confirmar(repetido("movilidad", rows, kind));
-      IMP.movilidad = IMP.movilidad || {}; IMP.movilidad[kind] = {rows, archivo: file.name, cuando: stamp()}; saveImp();
-      return {ok: [`${rows.length} viajes de ${kind === "UBER" ? "Uber" : "Cabify"}`].concat(aceptado), errs: []};
+      IMP.movilidad = IMP.movilidad || {};
+      const params = rows.params || (IMP.movilidad[kind] && IMP.movilidad[kind].params) || null; // el reporte original no trae PARAMS: se conservan los anteriores
+      IMP.movilidad[kind] = {rows, archivo: file.name, cuando: stamp(), params}; saveImp();
+      const sinCc = rows.filter(r => !r.cc).length;
+      return {ok: [`${rows.length} viajes de ${kind === "UBER" ? "Uber" : "Cabify"}` + (sinCc ? ` (${sinCc} sin centro de costo en el archivo)` : "")].concat(aceptado), errs: []};
     },
     async mayor(file) {
       const {mayor, plan} = await parseMayor(file);

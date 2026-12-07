@@ -22,7 +22,8 @@ Cómo cargar un mes
 2. Opción desde la app:
    En "Archivos del mes", elige el mes y usa Importar o Reemplazar.
    Desde la app se importan todas las fuentes: estados de cuenta (PDF), clasificación TC (trae también los centros de costo),
-   cartolas (cargos y pagos de tarjeta), libro de compra, rendiciones, Cabify y Uber clasificados, y el mayor anual
+   cartolas (cargos y pagos de tarjeta), libro de compra, rendiciones, Cabify y Uber (clasificados o el reporte
+   original: CSV de transacciones de Uber, invoice CSV o XLS de Cabify), y el mayor anual
    (AAAAfull.xlsx, que trae también el plan de cuentas). En internet es la única forma de cargar un mes.
    El plan de cuentas y los centros de costo se reutilizan del mes anterior si el mes no los trae.
    Lo importado en el mes siguiente se usa solo como apoyo (EC emitidos, pagos, facturas tardías).

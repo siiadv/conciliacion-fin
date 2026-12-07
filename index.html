@@ -866,7 +866,7 @@ function cargaModel() {
   R.push(imp("libro", {grupo: "Respaldos de los cargos", fuente: "Libro de compra", archivo: A.libro, n: lib, unidad: "documentos"}));
   R.push(imp("rendiciones", {grupo: "Respaldos de los cargos", fuente: "Rendiciones", archivo: A.rendiciones, n: D.rendiciones.filter(r => !r.mes_anterior).length, unidad: "rendiciones"}));
   for (const f of ["CABIFY", "UBER"]) { const n = D.movilidad.filter(m => m.fuente === f && !m.mes_anterior).length, nom = f === "CABIFY" ? "Cabify" : "Uber";
-    R.push(imp("movilidad:" + f, {grupo: "Respaldos de los cargos", fuente: "Viajes " + nom, archivo: A["movilidad:" + f] || "", n, unidad: "viajes", nota: n ? "" : `Importa el Excel "${nom} clasificado" del mes`})); }
+    R.push(imp("movilidad:" + f, {grupo: "Respaldos de los cargos", fuente: "Viajes " + nom, archivo: A["movilidad:" + f] || "", n, unidad: "viajes", nota: n ? "" : f === "UBER" ? 'Importa el CSV de transacciones de Uber o el "Uber clasificado"' : 'Importa el invoice de Cabify (CSV o XLS) o el "Cabify clasificado"'})); }
   // 4. contabilidad
   const mayores = Object.entries(D.mayor);
   if (!mayores.length) R.push(imp("mayor", {grupo: "Contabilidad", fuente: "Mayor de las cuentas de tarjeta (2-1-01-14 y 2-1-01-17)", archivo: "", n: 0, unidad: "movimientos del mes",
@@ -949,7 +949,7 @@ let IMPLOG = "";
 function bindImport() {
   const inp = $("#impFile"); if (!inp) return;
   const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls",
-    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls", mayor: ".xlsx,.xls", centros: ".xlsx,.xls"};
+    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls"};
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = () => {
     const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc"; inp.value = "";
     inp.onchange = () => runImport(f, [...inp.files], f === "cartola" ? $("#impBanco").value : null);
@@ -966,7 +966,11 @@ async function runImport(f, files, banco) {
     const r = k === "tc" ? await IMPORTADORES.tc(files) : await IMPORTADORES[k](files[0], sub || banco);
     sessionStorage.setItem("gastosTCprod:implog", "Importado: " + r.ok.join("; ") + (r.errs.length ? "\nNo se pudo leer: " + r.errs.join("\n") : ""));
     location.reload();
-  } catch (e) { IMPLOG = (e.cancelado ? "" : "Error: ") + e.message; render(); }
+  } catch (e) {
+    IMPLOG = (e.cancelado ? "" : "No se pudo importar. ") + e.message; render();
+    window.scrollTo(0, 0); const mn = document.querySelector("main"); if (mn) mn.scrollTop = 0;
+    if (!e.cancelado) setTimeout(() => window.alert("No se pudo importar " + files.map(x => x.name).join(", ") + ".\n\n" + e.message), 50);
+  }
 }
 
 /* ---------- panel lateral de un cargo ---------- */
