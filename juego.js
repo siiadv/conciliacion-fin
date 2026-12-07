@@ -36,20 +36,11 @@
     : `<svg viewBox="0 0 20 20" style="transform:rotate(${rot}deg)"><path d="M10 2 L18 11 H13 V18 H7 V11 H2 Z" fill="${color}" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
 
   // secuencia: notas muy seguidas, saltos entre esquinas opuestas y acordes de 2 y 3 flechas
+  // secuencia fija pedida: una flecha a la vez, repartida en la grilla de semicorcheas dentro de los 4 segundos
+  const PATRON = "ZQSECESQZQSECESQZQSECESQZQSEC";
   function secuencia() {
-    const n = [];
-    let prev = 2;
-    for (let k = 0; k * PASO < DURACION - 150; k++) {
-      // en cada tiempo fuerte siempre hay flecha; en las semicorcheas, casi siempre
-      if (k % 4 !== 0 && Math.random() < .3) continue;
-      const t = k * PASO, r = Math.random();
-      const lados = k % 8 === 0 ? (r < .5 ? 3 : 2) : r < .12 ? 3 : r < .4 ? 2 : 1;
-      const set = new Set();
-      while (set.size < lados) { let c = Math.floor(Math.random() * 5); if (lados === 1 && Math.random() < .7) c = (prev + 2 + Math.floor(Math.random() * 2)) % 5; set.add(c); }
-      set.forEach(c => n.push({t, c, hecho: false}));
-      prev = [...set][0];
-    }
-    return n;
+    const pasos = Math.floor((DURACION - 150) / PASO), letras = PATRON.toLowerCase().split("");
+    return letras.map((l, i) => ({t: Math.round(i * (pasos - 1) / (letras.length - 1)) * PASO, c: CARRILES.findIndex(k => k.tecla === l), hecho: false}));
   }
 
   /* BGM hardcore generada en el momento con Web Audio (sin archivos ni samples): bombo distorsionado a 190 BPM,
