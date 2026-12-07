@@ -5,7 +5,7 @@
 "use strict";
 (function () {
   const D = window.TC_DATA;
-  const IKEY = "gastosTCprod:imports:" + D.periodo;
+  const IKEY = "gastosTCprod:imports:" + D.periodo, CKEY = "gastosTCprod:catalogos";
   const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
 
   const BANCOS = {
@@ -199,13 +199,33 @@
   }
   const val = (r, i) => i >= 0 ? r[i] : null;
 
-  // centros de costo (XX-000 = área, XX-YYY = grupo) desde la hoja Params de la clasificación TC
+  // centros de costo (XX-000 = área, XX-YYY = grupo): pares código + nombre, en la hoja Params o en cualquier hoja
   function centrosDe(wb) {
-    const n = wb.SheetNames.find(x => norm(x) === "PARAMS"), C = {};
-    if (!n) return C;
-    for (const r of sheetRows(wb.Sheets[n])) for (let i = 0; r && i < r.length - 1; i++)
-      if (typeof r[i] === "string" && /^\d\d-\d{3}$/.test(r[i].trim()) && typeof r[i + 1] === "string") C[r[i].trim()] = r[i + 1].trim();
+    const C = {}, hojas = [...wb.SheetNames].sort((a, b) => (norm(b) === "PARAMS") - (norm(a) === "PARAMS"));
+    for (const n of hojas) {
+      for (const r of sheetRows(wb.Sheets[n])) for (let i = 0; r && i < r.length - 1; i++)
+        if (typeof r[i] === "string" && /^\d\d-\d{3}$/.test(r[i].trim()) && typeof r[i + 1] === "string" && r[i + 1].trim()) C[r[i].trim()] = r[i + 1].trim();
+      if (Object.keys(C).length) break;
+    }
     return C;
+  }
+  // plan de cuentas: columnas código y nombre (1-1-01-01 | Caja), o el mayor de Softland ("1-1-01-01 Caja" en la primera columna)
+  async function parsePlan(file) {
+    const wb = await readBook(file), plan = {};
+    for (const n of wb.SheetNames) {
+      for (const r of sheetRows(wb.Sheets[n])) {
+        if (!r) continue;
+        for (let i = 0; i < Math.min(r.length, 4); i++) {
+          const c = String(r[i] ?? "").trim();
+          if (/^\d+(-\d+){2,}$/.test(c) && typeof r[i + 1] === "string" && r[i + 1].trim()) { if (!(c in plan)) plan[c] = r[i + 1].replace(/\s+/g, " ").trim(); break; }
+          const m = c.match(/^(\d+(?:-\d+){2,})\s+(.+)$/);
+          if (m) { if (!(m[1] in plan)) plan[m[1]] = m[2].replace(/\s+/g, " ").trim(); break; }
+        }
+      }
+      if (Object.keys(plan).length) break;
+    }
+    if (!Object.keys(plan).length) throw new Error(file.name + ": no encontré cuentas (se espera una columna con el código, como 1-1-01-01, y otra con el nombre, o el mayor de Softland)");
+    return plan;
   }
   async function parseClasificacion(file) {
     const wb = await readBook(file), T = tableFrom(wb, ["FECHA", "MONTO", "USUARIO"], "DATA");
@@ -427,7 +447,7 @@
     D.ec_tx = D.ec_tx.filter(x => !ids.has(x.card)).concat(IMP.tc.ec_tx);
     D.archivos.tc = D.cards.map(c => c.archivo); D.fuente.tc = IMP.tc.cuando;
   }
-  if (IMP.clasificacion) { D.clasificacion = IMP.clasificacion.rows; D.archivos.clasificacion = IMP.clasificacion.archivo; D.fuente.clasificacion = IMP.clasificacion.cuando; }
+  // la clasificación TC del banco ya no se usa (se clasifica en la app): una importada antes se ignora
   // si la clasificación se importó antes que los EC, se vuelve a buscar la tarjeta de cada fila
   D.clasificacion.forEach(r => { if (!r.card) r.card = cardOfClasif(r, D.cards.filter(k => !k.virtual)); });
   if (IMP.pagos) for (const [b, x] of Object.entries(IMP.pagos)) {
@@ -436,14 +456,24 @@
   if (IMP.movilidad) for (const [k, x] of Object.entries(IMP.movilidad)) {
     D.movilidad = D.movilidad.filter(m => m.fuente !== k || m.mes_anterior).concat(x.rows); D.archivos["movilidad:" + k] = x.archivo; D.fuente["movilidad:" + k] = x.cuando;
   }
-  if (IMP.mayor) { D.mayor = IMP.mayor.mayor; Object.assign(D.plan_cuentas, IMP.mayor.plan); D.archivos.mayor = IMP.mayor.archivo; D.fuente.mayor = IMP.mayor.cuando; }
-  if (IMP.centros) { Object.assign(D.centros_costo, IMP.centros.map); D.archivos.centros = IMP.centros.archivo; D.fuente.centros = IMP.centros.cuando; }
-  // plan de cuentas y centros de costo cambian poco: si el mes no los trae, se usan los del mes importado más cercano hacia atrás
-  for (let b = 1; b <= 12 && (!Object.keys(D.plan_cuentas).length || !Object.keys(D.centros_costo).length); b++) {
-    const P = leerImp(sumMes(D.periodo, -b)), mb = sumMes(D.periodo, -b);
-    if (!Object.keys(D.plan_cuentas).length && P.mayor) { Object.assign(D.plan_cuentas, P.mayor.plan); D.archivos.plan = P.mayor.archivo; D.fuente.plan_de = mb; }
-    if (!Object.keys(D.centros_costo).length && P.centros) { Object.assign(D.centros_costo, P.centros.map); D.archivos.centros = P.centros.archivo; D.fuente.centros_de = mb; }
+  if (IMP.mayor) { D.mayor = IMP.mayor.mayor; D.archivos.mayor = IMP.mayor.archivo; D.fuente.mayor = IMP.mayor.cuando; }
+  // plan de cuentas y centros de costo: no son de un mes, viven en Configuración (una sola clave para todos los meses)
+  let CAT = {};
+  try { CAT = JSON.parse(localStorage.getItem(CKEY) || "{}"); } catch (e) { CAT = {}; }
+  const saveCat = () => localStorage.setItem(CKEY, JSON.stringify(CAT));
+  if (!CAT.plan || !CAT.centros) { // traspaso único desde lo importado antes por mes (mayor y clasificación)
+    const PRE = "gastosTCprod:imports:", ks = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(PRE)) ks.push(k); }
+    let cambio = false;
+    for (const k of ks.sort().reverse()) {
+      const I = leerImp(k.slice(PRE.length));
+      if (!CAT.plan && I.mayor && I.mayor.plan && Object.keys(I.mayor.plan).length) { CAT.plan = {map: I.mayor.plan, archivo: I.mayor.archivo, cuando: I.mayor.cuando}; cambio = true; }
+      if (!CAT.centros && I.centros && Object.keys(I.centros.map || {}).length) { CAT.centros = {map: I.centros.map, archivo: I.centros.archivo, cuando: I.centros.cuando}; cambio = true; }
+    }
+    if (cambio) saveCat();
   }
+  if (CAT.plan) Object.assign(D.plan_cuentas, CAT.plan.map);
+  if (CAT.centros) Object.assign(D.centros_costo, CAT.centros.map);
   if (IMP.cartola) {
     const bancos = new Set(Object.keys(IMP.cartola.bancos));
     D.cartola_cargos = D.cartola_cargos.filter(r => !bancos.has(r.banco)).concat(...Object.values(IMP.cartola.bancos).map(b => b.rows));
@@ -563,18 +593,25 @@
       rows.forEach(r => r.card = cardOfClasif(r, D.cards));
       const aceptado = confirmar(repetido("clasificacion", rows, "clasificacion"));
       IMP.clasificacion = {rows, archivo: file.name, cuando: stamp()};
-      const nc = Object.keys(centros).length;
-      if (nc) IMP.centros = {map: centros, archivo: file.name, cuando: stamp()};
       saveImp();
-      return {ok: [`${rows.length} filas (${rows.filter(r => !r.card).length} sin tarjeta reconocida)` + (nc ? ` y ${nc} centros de costo` : "")].concat(aceptado), errs: []};
+      return {ok: [`${rows.length} filas (${rows.filter(r => !r.card).length} sin tarjeta reconocida)`].concat(aceptado), errs: []};
     },
+    // Configuración: catálogos que valen para todos los meses
     async centros(file) {
       const map = centrosDe(await readBook(file)), n = Object.keys(map).length;
-      if (!n) throw new Error(file.name + ": no encontré centros de costo (hoja Params con códigos XX-YYY y su nombre)");
-      const aceptado = confirmar(IMP.centros && igual(IMP.centros.map, map) ? [`Los centros de costo son idénticos a los ya cargados (archivo "${IMP.centros.archivo}", importado ${IMP.centros.cuando}).`] : []);
-      IMP.centros = {map, archivo: file.name, cuando: stamp()}; saveImp();
+      if (!n) throw new Error(file.name + ": no encontré centros de costo (pares de código XX-YYY y nombre, por ejemplo en la hoja Params)");
+      const aceptado = confirmar(CAT.centros && igual(CAT.centros.map, map) ? [`Los centros de costo son idénticos a los ya cargados (archivo "${CAT.centros.archivo}", importado ${CAT.centros.cuando}).`] : []);
+      CAT.centros = {map, archivo: file.name, cuando: stamp()}; saveCat();
       return {ok: [`${n} centros de costo`].concat(aceptado), errs: []};
     },
+    async plan(file) {
+      const map = await parsePlan(file), n = Object.keys(map).length;
+      const aceptado = confirmar(CAT.plan && igual(CAT.plan.map, map) ? [`El plan de cuentas es idéntico al ya cargado (archivo "${CAT.plan.archivo}", importado ${CAT.plan.cuando}).`] : []);
+      CAT.plan = {map, archivo: file.name, cuando: stamp()}; saveCat();
+      return {ok: [`${n} cuentas en el plan de cuentas`].concat(aceptado), errs: []};
+    },
+    catalogo(k) { return CAT[k] || null; },
+    quitarCatalogo(k) { delete CAT[k]; saveCat(); },
     async cartola(file, banco) {
       const rows = await parseCartola(file, banco), ok = [`${rows.length} cargos de ${BANCOS[banco].nombre} (${rows.excluidos} movimientos excluidos por no ser gasto: pagos de tarjeta, proveedores, traspasos, sueldos, inversiones)`];
       ok.push(...confirmar(repetido("cartola", rows, banco)));
@@ -605,8 +642,11 @@
       const {mayor, plan} = await parseMayor(file);
       const aceptado = confirmar(IMP.mayor && igual(IMP.mayor.mayor, mayor) && igual(IMP.mayor.plan, plan) ? [`El mayor es idéntico al ya cargado para ${mesNom(D.periodo)} (archivo "${IMP.mayor.archivo}", importado ${IMP.mayor.cuando}). Importarlo otra vez no cambia nada.`] : []);
       IMP.mayor = {mayor, plan, archivo: file.name, cuando: stamp()}; saveImp();
+      // las cuentas del mayor que falten en el plan de cuentas de Configuración se agregan ahí
+      const nuevas = Object.keys(plan).filter(c => !CAT.plan || !(c in CAT.plan.map));
+      if (nuevas.length) { CAT.plan = CAT.plan ? {...CAT.plan, map: {...CAT.plan.map, ...Object.fromEntries(nuevas.map(c => [c, plan[c]]))}} : {map: plan, archivo: file.name, cuando: stamp()}; saveCat(); }
       const mov = Object.entries(mayor).map(([c, m]) => `${c}: ${m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length} movimientos del mes`);
-      return {ok: [mov.join(", ") + ` · ${Object.keys(plan).length} cuentas en el plan`].concat(aceptado), errs: []};
+      return {ok: [mov.join(", ")].concat(nuevas.length ? [`${nuevas.length} cuentas nuevas agregadas al plan de cuentas`] : [], aceptado), errs: []};
     },
     async libro(file) { const rows = await parseLibro(file), aceptado = confirmar(repetido("libro", rows, "libro"));
       IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`].concat(aceptado), errs: []}; },
@@ -619,6 +659,6 @@
       else delete IMP[k];
       saveImp();
     },
-    _parsers: {parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion, parsePagos, parseMovilidad, parseMayor}
+    _parsers: {parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion, parsePagos, parseMovilidad, parseMayor, parsePlan}
   };
 })();
