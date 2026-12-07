@@ -794,21 +794,29 @@ function vExport() {
 }
 
 function vCatalogos() {
-  const card = (k, titulo, desc, map, ej) => {
-    const c = IMPORTADORES.catalogo(k), n = Object.keys(map).length;
-    return `<div class="card"><div class="card-h"><div><h3>${titulo}</h3><div class="hint">${desc}</div></div>
-      <div class="hdr-r">${n ? `<span class="tag t-ok">${n.toLocaleString("es-CL")} cargados</span>` : '<span class="tag t-bad">Falta</span>'}
-       <button class="sm ${n ? "" : "pri"}" data-imp="${k}">${n ? "Reemplazar…" : "Importar…"}</button></div></div>
-      <div class="small muted" style="margin:4px 0 8px">${c ? `Archivo ${esc(c.archivo)} · importado ${esc(c.cuando)} · <button class="lnk" data-quitarcat="${k}">quitar</button>` : n ? "Datos precargados" : esc(ej)}</div>
-      ${n ? `<div style="max-height:320px;overflow:auto"><table class="small"><tr><th style="width:130px">Código</th><th>Nombre</th></tr>${Object.entries(map).sort(([a], [b]) => a.localeCompare(b, "es", {numeric: true}))
-        .map(([a, b]) => `<tr data-catrow="${esc(norm(a + " " + b))}"><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join("")}</table></div>` : ""}</div>`;
-  };
-  return `<h2>Plan de cuentas y centros de costo</h2><p class="sub">No dependen del mes: se cargan una vez y se usan en todos los meses para describir cuentas y centros de costo al clasificar.
-    Para actualizarlos, usa Reemplazar.</p>
+  const plan = D.plan_cuentas || {}, cc = D.centros_costo || {}, cp = IMPORTADORES.catalogo("plan"), cc0 = IMPORTADORES.catalogo("centros");
+  // jerarquía de centros de costo: áreas (XX-000) y grupos de cuentas (YYY); si se cargaron antes sin ella, se deduce del listado
+  const areas = cc0 && cc0.areas ? cc0.areas : Object.fromEntries(Object.entries(cc).filter(([k]) => k.endsWith("-000")).map(([k, v]) => [k.slice(0, 2), v]));
+  const grupos = cc0 && cc0.grupos ? cc0.grupos : (() => { const a = Object.keys(areas)[0]; return Object.fromEntries(Object.entries(cc).filter(([k]) => a && k.startsWith(a + "-") && !k.endsWith("-000")).map(([k, v]) => [k.slice(3), v])); })();
+  const tabla = (cols, filas) => `<div style="max-height:340px;overflow:auto"><table class="small"><tr>${cols.map(([c, w]) => `<th${w ? ` style="width:${w}px"` : ""}>${c}</th>`).join("")}</tr>${filas
+    .map(f => `<tr data-catrow="${esc(norm(f.join(" ")))}">${f.map(x => `<td>${esc(x)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+  const orden = o => Object.entries(o).sort(([a], [b]) => a.localeCompare(b, "es", {numeric: true}));
+  const origen = (c, n) => c ? `Archivo ${esc(c.archivo)} · importado ${esc(c.cuando)} · <button class="lnk" data-quitarcat="${c === cp ? "plan" : "centros"}">quitar</button>` : n ? "Datos precargados" : "Aún no se carga";
+  const ej = Object.keys(areas)[0] && Object.keys(grupos)[0] ? `${Object.keys(areas).slice(-1)[0]}-${Object.keys(grupos).slice(-1)[0]} = ${areas[Object.keys(areas).slice(-1)[0]]} · ${grupos[Object.keys(grupos).slice(-1)[0]]}` : "32-018 = área 32 · grupo 18";
+  const nP = Object.keys(plan).length, nA = Object.keys(areas).length, nG = Object.keys(grupos).length;
+  return `<div class="page-h"><div><h2>Plan de cuentas y centros de costo</h2><p class="sub">No dependen del mes: se cargan una vez desde el archivo PARAMS (hojas Area, GrupoCuentas y Cuentas) y se usan en todos los meses.
+    Para actualizarlos, vuelve a importar el archivo.</p></div>
+    <div><button class="${nP && nA ? "" : "pri"}" data-imp="params">${nP && nA ? "Reemplazar PARAMS…" : "Importar PARAMS…"}</button></div></div>
   ${IMPLOG ? `<div class="note implog">${esc(IMPLOG)}</div>` : ""}
   <div style="margin:0 0 12px"><input id="catFiltro" placeholder="Buscar código o nombre…" style="width:280px"></div>
-  ${card("plan", "Plan de cuentas", "Cuentas contables de Softland con su nombre.", D.plan_cuentas || {}, "Importa un Excel o CSV con el código de cuenta (1-1-01-01) y su nombre, o el mayor anual de Softland (AAAAfull.xlsx).")}
-  ${card("centros", "Centros de costo", "XX-000 es el área y XX-YYY el grupo de cuentas dentro del área.", D.centros_costo || {}, "Importa un Excel o CSV con el código (XX-YYY) y su nombre, por ejemplo la hoja Params.")}
+  <div class="card"><div class="card-h"><div><h3>Plan de cuentas</h3><div class="hint">Hoja Cuentas: código de Softland y descripción.</div></div>
+    <div class="hdr-r">${nP ? `<span class="tag t-ok">${nP.toLocaleString("es-CL")} cuentas</span>` : '<span class="tag t-bad">Falta</span>'}</div></div>
+    <div class="small muted" style="margin:4px 0 8px">${origen(cp, nP)}</div>${nP ? tabla([["Cuenta", 130], ["Descripción"]], orden(plan)) : ""}</div>
+  <div class="card"><div class="card-h"><div><h3>Centros de costo</h3><div class="hint">Cada centro de costo es área-grupo: XX-000 es el área y XX-YYY un grupo de cuentas dentro del área. Ejemplo: ${esc(ej)}.</div></div>
+    <div class="hdr-r">${nA ? `<span class="tag t-ok">${nA} áreas · ${nG} grupos · ${Object.keys(cc).length} centros</span>` : '<span class="tag t-bad">Falta</span>'}</div></div>
+    <div class="small muted" style="margin:4px 0 8px">${origen(cc0, nA)}</div>
+    ${nA ? `<div style="display:grid;grid-template-columns:1fr 2fr;gap:16px"><div><b class="small">Áreas (hoja Area)</b>${tabla([["Código", 80], ["Área"]], orden(areas).map(([k, v]) => [k + "-000", v]))}</div>
+      <div><b class="small">Grupos de cuentas (hoja GrupoCuentas)</b>${tabla([["Código", 80], ["Grupo"]], orden(grupos).map(([k, v]) => ["XX-" + k, v]))}</div></div>` : ""}</div>
   <input type="file" id="impFile" hidden>`;
 }
 function vConfig() {
@@ -928,7 +936,7 @@ function vCarga() {
    <div class="kpi kpi-next"><div class="l">Siguiente paso</div><div class="v sm">${n("falta") ? "Completar la carga" : "Conciliar cargos y pagos"}</div><div class="s"><button class="pri sm" data-go="cargos">Ir a Cargos</button> <button class="sm" data-go="pagos">Ir a Pagos</button></div></div>
   </div>
   ${IMPLOG ? `<div class="note implog">${esc(IMPLOG)}</div>` : ""}
-  ${!Object.keys(D.plan_cuentas || {}).length || !Object.keys(D.centros_costo || {}).length ? `<div class="note">Falta cargar ${[!Object.keys(D.plan_cuentas || {}).length && "el plan de cuentas", !Object.keys(D.centros_costo || {}).length && "los centros de costo"].filter(Boolean).join(" y ")}. Se cargan una sola vez en Configuración y sirven para todos los meses. <button class="sm" data-go="catalogos">Ir a Configuración</button></div>` : ""}`;
+  ${!Object.keys(D.plan_cuentas || {}).length || !Object.keys(D.centros_costo || {}).length ? `<div class="note">Falta cargar ${[!Object.keys(D.plan_cuentas || {}).length && "el plan de cuentas", !Object.keys(D.centros_costo || {}).length && "los centros de costo"].filter(Boolean).join(" y ")}. Se cargan una sola vez en Configuración, desde el archivo PARAMS, y sirven para todos los meses. <button class="sm" data-go="catalogos">Ir a Configuración</button></div>` : ""}`;
   const grupos = [...new Set(R.map(r => r.grupo))];
   for (const g of grupos) {
     const todas = R.filter(r => r.grupo === g), rows = todas.filter(r => !r.opcional), sig = esSig(todas[0]);
@@ -963,7 +971,7 @@ let IMPLOG = "";
 function bindImport() {
   const inp = $("#impFile"); if (!inp) return;
   const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls",
-    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv"};
+    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv", params: ".xlsx,.xls"};
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = () => {
     const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc"; inp.value = "";
     inp.onchange = () => runImport(f, [...inp.files], f === "cartola" ? $("#impBanco").value : null);

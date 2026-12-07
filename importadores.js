@@ -610,6 +610,35 @@
       CAT.plan = {map, archivo: file.name, cuando: stamp()}; saveCat();
       return {ok: [`${n} cuentas en el plan de cuentas`].concat(aceptado), errs: []};
     },
+    // archivo PARAMS: hojas Area (Area, AreaID), GrupoCuentas (Grupo, GrupoID) y Cuentas (Cuenta, Descripcion).
+    // El centro de costo es área-grupo: XX-000 es el área y XX-YYY el grupo de cuentas dentro del área.
+    async params(file) {
+      const wb = await readBook(file);
+      const hoja = (...ns) => { const n = wb.SheetNames.find(x => ns.includes(norm(x).replace(/\s+/g, ""))); return n ? sheetRows(wb.Sheets[n]) : null; };
+      const A = hoja("AREA", "AREAS"), G = hoja("GRUPOCUENTAS", "GRUPODECUENTAS", "GRUPOS"), C = hoja("CUENTAS", "PLANDECUENTAS");
+      if (!A && !G && !C) throw new Error(file.name + ': no encontré las hojas "Area", "GrupoCuentas" ni "Cuentas" del archivo PARAMS');
+      const ok = [], aviso = [];
+      const pares = rows => (rows || []).slice(1).filter(r => r && r[0] != null && r[1] != null && String(r[0]).trim() !== "");
+      if (C) {
+        const map = {};
+        for (const r of pares(C)) { const c = String(r[0]).trim(); if (/^\d+(-\d+)+$/.test(c)) map[c] = String(r[1]).replace(/\s+/g, " ").trim(); }
+        if (!Object.keys(map).length) aviso.push('la hoja "Cuentas" no trae cuentas con código (1-1-01-01)');
+        else { CAT.plan = {map, archivo: file.name, cuando: stamp()}; ok.push(`${Object.keys(map).length} cuentas`); }
+      } else aviso.push('falta la hoja "Cuentas"');
+      if (A && G) {
+        const areas = {}, grupos = {};
+        for (const r of pares(A)) { const id = parseInt(r[1], 10); if (isNaN(id)) continue; const k = String(id).padStart(2, "0"), n = String(r[0]).trim();
+          areas[k] = areas[k] && !areas[k].split(" / ").includes(n) ? areas[k] + " / " + n : areas[k] || n; }
+        for (const r of pares(G)) { const id = parseInt(r[1], 10); if (!isNaN(id)) grupos[String(id).padStart(3, "0")] = String(r[0]).replace(/\s+/g, " ").trim(); }
+        const map = {};
+        for (const [a, an] of Object.entries(areas)) { map[a + "-000"] = an; for (const [g, gn] of Object.entries(grupos)) map[a + "-" + g] = gn; }
+        if (!Object.keys(areas).length || !Object.keys(grupos).length) aviso.push('las hojas "Area" o "GrupoCuentas" no traen códigos');
+        else { CAT.centros = {map, areas, grupos, archivo: file.name, cuando: stamp()}; ok.push(`${Object.keys(areas).length} áreas y ${Object.keys(grupos).length} grupos de cuentas (${Object.keys(map).length} centros de costo)`); }
+      } else aviso.push('faltan las hojas "Area" y "GrupoCuentas"');
+      if (!ok.length) throw new Error(file.name + ": " + aviso.join("; "));
+      saveCat();
+      return {ok: ok.concat(aviso.length ? ["Ojo: " + aviso.join("; ")] : []), errs: []};
+    },
     catalogo(k) { return CAT[k] || null; },
     quitarCatalogo(k) { delete CAT[k]; saveCat(); },
     async cartola(file, banco) {

@@ -26,7 +26,9 @@ Cómo cargar un mes
    invoice CSV o XLS de Cabify) y el mayor anual (AAAAfull.xlsx). En internet es la única forma de cargar un mes.
    La clasificación TC del banco ya no se usa: los cargos se clasifican en la app.
    El plan de cuentas y los centros de costo no son de un mes: se cargan una vez en
-   Configuración > Plan de cuentas y centros de costo y sirven para todos los meses.
+   Configuración > Plan de cuentas y centros de costo, importando el archivo PARAMS.xlsx
+   (hojas Area, GrupoCuentas y Cuentas), y sirven para todos los meses. El centro de costo es área-grupo:
+   XX-000 es el área y XX-YYY el grupo de cuentas dentro del área.
    Lo importado en el mes siguiente se usa solo como apoyo (EC emitidos, pagos, facturas tardías).
 
 Importante al usarla localmente
