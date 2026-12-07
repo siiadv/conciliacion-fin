@@ -107,13 +107,28 @@
     dom(() => {
       if (!document.getElementById("tcLoginCss")) { const st = document.createElement("style"); st.id = "tcLoginCss"; st.textContent = css; document.head.appendChild(st); }
       let o = document.getElementById("tcLogin"); if (o) o.remove();
-      o = document.createElement("div"); o.id = "tcLogin";
+      o = document.createElement("div"); o.id = "tcLogin"; document.body.appendChild(o);
+      // portada con botón → minijuego de flechas → formulario real de Supabase
+      if (!esError && window.TC_JUEGO) {
+        o.innerHTML = `<form class="tcPortada"><h2>Gastos con tarjeta</h2><p>Conciliación de gastos con tarjeta de crédito · SII Group.</p>
+          <button type="button" id="tcIniciar">Iniciar sesión</button></form>`;
+        o.querySelector("#tcIniciar").onclick = () => {
+          const f = o.querySelector("form"); f.style.width = "auto";
+          window.TC_JUEGO(f, () => formulario(o, msg, esError));
+        };
+        return;
+      }
+      formulario(o, msg, esError);
+    });
+  }
+  function formulario(o, msg, esError) {
+    {
       o.innerHTML = `<form><h2>Gastos con tarjeta</h2><p>Ingresa con tu usuario de SII Group.</p>
         <label for="tcMail">Correo</label><input id="tcMail" type="email" autocomplete="username" required>
         <label for="tcPass">Contraseña</label><input id="tcPass" type="password" autocomplete="current-password" required>
         <button type="submit">Ingresar</button><div class="err">${esError ? msg : ""}</div></form>`;
-      document.body.appendChild(o);
       const f = o.querySelector("form"), er = o.querySelector(".err");
+      f.tcMail.focus();
       if (esError && C.sb) { C.sb.auth.signOut(); }
       f.onsubmit = async ev => {
         ev.preventDefault(); er.textContent = "Ingresando…";
@@ -121,7 +136,7 @@
         if (error) { er.textContent = "No se pudo ingresar: " + error.message; return; }
         location.reload();
       };
-    });
+    }
   }
   window.addEventListener("pagehide", () => { if (pend().size && listo) subir(); });
   dom(() => { const st = document.createElement("style"); st.textContent = css; document.head.appendChild(st); });
