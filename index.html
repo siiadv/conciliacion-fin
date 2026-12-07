@@ -306,13 +306,17 @@ function clasKind(r) {
   return "OTRO";
 }
 
+// sin clasificación del banco (ya no se usa): Cabify y Uber se reconocen por la glosa del cargo en el EC
+const sinClas = c => !CLAS.has(c.id) && c.kind === "compra" && c.monto > 0 && c.src !== "cartola";
+const pista = c => { const d = norm(c.desc); return /CABIFY/.test(d) ? "CABIFY" : /\bUBER\b|UBER ?\*|UBERTRIP|UBER TRIP/.test(d) ? "UBER" : null; };
+
 // 2) Cabify / Uber
 const MOV = new Map();
 (function matchMovilidad() {
   const used = new Set();
   for (const fuente of ["CABIFY", "UBER"]) {
     const pool = D.movilidad.map((m, i) => ({...m, i})).filter(m => m.fuente === fuente && m.moneda === "CLP");
-    const chs = CHARGES.filter(c => CLAS.has(c.id) && clasKind(CLAS.get(c.id)) === fuente);
+    const chs = CHARGES.filter(c => CLAS.has(c.id) ? clasKind(CLAS.get(c.id)) === fuente : sinClas(c) && pista(c) === fuente);
     for (const c of chs) {
       const m = pool.find(m => !used.has(m.i) && Math.abs(m.monto - c.monto) < 0.5);
       if (m) { used.add(m.i); MOV.set(c.id, [m]); }
@@ -353,8 +357,9 @@ function subsetSum(items, target, tol, maxK = 4) {
 const LIBRO = new Map();
 (function matchLibro() {
   const used = new Set();
-  const chs = CHARGES.filter(c => CLAS.has(c.id) && clasKind(CLAS.get(c.id)) === "LIBRO");
-  const cands = c => { const r = CLAS.get(c.id); return libroCandidates(c, r.glosa + " " + r.cuenta).filter(d => !used.has(d.i)); };
+  // cargos que el banco clasificó como libro de compra, o cualquier compra sin clasificar (salvo Cabify/Uber) cuyo comercio calce con un proveedor
+  const chs = CHARGES.filter(c => CLAS.has(c.id) ? clasKind(CLAS.get(c.id)) === "LIBRO" : sinClas(c) && !pista(c));
+  const cands = c => { const r = CLAS.get(c.id); return libroCandidates(c, r ? r.glosa + " " + r.cuenta : "").filter(d => !used.has(d.i)); };
   // pasada 1: una factura exacta; 2: varias facturas; 3: con propina 10%
   const passes = [
     c => { const d = cands(c).find(d => Math.abs(d.total - c.monto) < 0.5); return d ? {docs: [d], propina: 0} : null; },
@@ -367,10 +372,27 @@ const LIBRO = new Map();
     const m = pass(c);
     if (m) { m.docs.forEach(d => used.add(d.i)); LIBRO.set(c.id, m); }
   }
+  // última pasada sin nombre: misma cifra exacta y fecha cercana (10 días), solo si hay una sola factura y un solo cargo posibles
+  const libres = chs.filter(c => !LIBRO.has(c.id) && !CLAS.has(c.id) && cardById[c.card].moneda === "CLP");
+  for (const c of libres) {
+    const ds = D.libro_compra.map((d, i) => ({...d, i})).filter(d => !used.has(d.i) && Math.abs(d.total - c.monto) < 0.5 && d.fecha && daysBetween(d.fecha, c.fecha) <= 10);
+    if (ds.length !== 1 || libres.filter(o => Math.abs(o.monto - c.monto) < 0.5 && daysBetween(ds[0].fecha, o.fecha) <= 10).length !== 1) continue;
+    used.add(ds[0].i); LIBRO.set(c.id, {docs: ds, propina: 0, porMonto: true});
+  }
 })();
 
 // 4) Rendiciones
 const REND = new Map(D.rendiciones.map(r => [String(r.id), r]));
+// sin clasificación del banco: una rendición con el mismo monto en pesos y fecha cercana (7 días), si es la única posible y tiene cuenta
+const RENDAUTO = new Map();
+(function matchRendAuto() {
+  const chs = CHARGES.filter(c => sinClas(c) && !pista(c) && !LIBRO.has(c.id) && cardById[c.card].moneda === "CLP"), used = new Set();
+  for (const c of chs) {
+    const rs = D.rendiciones.filter(r => !used.has(String(r.id)) && (!r.divisa || r.divisa === "CLP") && Math.abs(r.monto - c.monto) < 0.5 && r.fecha && daysBetween(r.fecha, c.fecha) <= 7 && isCuenta(r.cuenta));
+    if (rs.length !== 1 || chs.filter(o => Math.abs(o.monto - c.monto) < 0.5 && daysBetween(rs[0].fecha, o.fecha) <= 7).length !== 1) continue;
+    used.add(String(rs[0].id)); RENDAUTO.set(c.id, rs[0]);
+  }
+})();
 function rendIdOf(r) { const m = norm([r.glosa, r.cuenta, r.cuenta_desc, r.bu].join(" ")).match(/ID\s*:?\s*(\d{3,6})/); return m ? m[1] : null; }
 
 // duplicados y cruces
@@ -451,6 +473,20 @@ function resolve(c) {
         lines: [{cuenta: rr.cuenta, cc: rr.cc, glosa: ("Rend " + id + " " + rr.desc).slice(0, 60), monto: amt}]};
       return {...base, status: "pend", via: "Clasificación TC", fuente: "Rendición", nota: id ? "No encontré la rendición ID " + id : "Rendición pendiente (sin ID)", lines: []};
     }
+  }
+  if (!r && c.monto > 0) {
+    const rule1 = S.rules[merchantKey(c.desc)];
+    if (rule1) return {...base, status: "ok", via: "Regla: " + merchantKey(c.desc), fuente: "Clasificado", lines: [{cuenta: rule1.cuenta, cc: rule1.cc, glosa: (rule1.glosa || c.desc).slice(0, 60), monto: amt}]};
+    const k = pista(c), ms = MOV.get(c.id);
+    if (k && ms) { const miss = ms.some(m => !m.cc); return {...base, status: miss ? "pend" : "ok", via: "Archivo " + k.toLowerCase(), fuente: k === "UBER" ? "Uber" : "Cabify",
+      detalle: ms.length === 1 ? ms[0].persona + " · " + ms[0].code : ms.length + " viajes", contra: movCLP(ms), contraTxt: ms.length + (ms.length > 1 ? " viajes" : " viaje"), nota: miss ? "Falta centro de costo en el archivo " + k.toLowerCase() : "", lines: movLines(c, ms, amt)}; }
+    if (k) return {...base, status: "pend", via: "", fuente: k === "UBER" ? "Uber" : "Cabify", nota: "No se encontró el mismo monto en el archivo " + k.toLowerCase(), lines: []};
+    const m = LIBRO.get(c.id);
+    if (m) return {...base, status: "ok", via: m.porMonto ? "Libro de compra (mismo monto y fecha)" : m.propina ? "Libro de compra + propina" : "Libro de compra", fuente: "Libro de compra",
+      detalle: m.docs.map(d => d.razon + " F" + d.folio).join(", "), contra: m.docs.reduce((a, d) => a + d.total, 0), contraTxt: m.docs.length + (m.docs.length > 1 ? " facturas" : " factura"), lines: libroLines(c, m.docs, m.propina, c.desc)};
+    const rr = RENDAUTO.get(c.id);
+    if (rr) return {...base, status: "ok", via: "Rendición " + rr.id + " (mismo monto y fecha)", fuente: "Rendición", detalle: rr.persona + " · " + rr.desc, contra: rendCLP(rr), contraTxt: "Rendición " + rr.id,
+      lines: [{cuenta: rr.cuenta, cc: rr.cc, glosa: ("Rend " + rr.id + " " + rr.desc).slice(0, 60), monto: amt}]};
   }
   if (c.monto < 0) {
     const orig = CHARGES.find(o => o.id !== c.id && o.card === c.card && o.monto > 0 && merchantKey(o.desc) === merchantKey(c.desc) && CLAS.has(o.id) && clasKind(CLAS.get(o.id)) === "CUENTA");
@@ -674,6 +710,8 @@ function chargeRows() {
 function vCargos() {
   const all = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === SUB).map(c => RES.get(c.id));
   const n = s => all.filter(s).length;
+  // si no hay pendientes, mostrar todos para que la lista no parezca vacía
+  if (TAB === "pend" && all.length && !n(r => r.status === "pend")) TAB = "all";
   const fuentes = [...new Set(all.map(r => r.fuente))].sort();
   const rows = chargeRows();
   const esCart = SUB.startsWith("cart:");

@@ -677,7 +677,9 @@
       const mov = Object.entries(mayor).map(([c, m]) => `${c}: ${m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length} movimientos del mes`);
       return {ok: [mov.join(", ")].concat(nuevas.length ? [`${nuevas.length} cuentas nuevas agregadas al plan de cuentas`] : [], aceptado), errs: []};
     },
-    async libro(file) { const rows = await parseLibro(file), aceptado = confirmar(repetido("libro", rows, "libro"));
+    async libro(file) { const rows = await parseLibro(file);
+      if (!rows.length) throw new Error(file.name + ": no se encontraron facturas. Usa el libro de compras del SII (Registro de Compras y Ventas, CSV o Excel) con columnas Folio, Razón Social, Fecha Docto y Monto Total.");
+      const aceptado = confirmar(repetido("libro", rows, "libro"));
       IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`].concat(aceptado), errs: []}; },
     async rendiciones(file) { const rows = await parseRendiciones(file), aceptado = confirmar(repetido("rendiciones", rows, "rendiciones"));
       IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} rendiciones`].concat(aceptado), errs: []}; },
