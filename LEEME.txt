@@ -1,0 +1,32 @@
+GASTOS CON TARJETA · VERSIÓN DE PRODUCCIÓN
+==========================================
+
+Esta carpeta parte sin datos de la empresa: el plan de cuentas y los centros de costo llegan con los archivos del mes.
+
+Archivos
+- index.html ........ la aplicación. Ábrela con doble clic, en Chrome o Edge.
+- importadores.js ... lee los PDF y Excel que importas desde "Archivos del mes".
+- tc_extract.py ..... extrae un mes completo desde la carpeta oficial del cierre.
+- meses.js .......... lista de meses con datos. La actualiza tc_extract.py.
+- data_actual.js .... plantilla vacía para los meses sin datos. No la borres.
+
+Cómo cargar un mes
+1. Opción recomendada, completa:
+   a. Deja los archivos oficiales en 000-SHARED_CIERRE_CONTABLE\AAAA\MM. MES\
+      (estados de cuenta, clasificación TC, cartolas, libro de compra, rendiciones, Cabify/Uber).
+      El mayor va en MAYORES ANUALES\AAAAfull.xlsx.
+   b. En esta carpeta, ejecuta:  python tc_extract.py 2026 12
+      Se crea data_2026-12.js y el mes aparece en el selector.
+   c. Requiere Python con las librerías openpyxl y pypdf
+      (para instalarlas: pip install openpyxl pypdf).
+2. Opción desde la app:
+   En "Archivos del mes", elige el mes y usa Importar o Reemplazar.
+   Desde la app se pueden importar estados de cuenta, clasificación TC, cartolas, libro de compra y rendiciones.
+   Los pagos de tarjeta de las cartolas, Cabify/Uber y el mayor solo se cargan con tc_extract.py.
+
+Importante al usarla localmente
+- El avance (clasificaciones, vínculos, conciliaciones) queda guardado en el navegador de este computador, separado por mes.
+  No se comparte con otros usuarios ni con otros computadores. Respáldalo con "Descargar avance" y recupéralo con "Cargar avance".
+- Si borras los datos de navegación del navegador, se pierde lo que no hayas descargado.
+- Importar PDF y Excel desde la app y las tipografías requieren internet. Sin conexión, la app abre igual, pero no importa archivos.
+- El avance de esta versión se guarda aparte del de la versión de pruebas (carpeta "Gastos TC").

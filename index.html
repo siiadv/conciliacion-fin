@@ -1,0 +1,1150 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gastos con tarjeta de crédito · Producción</title>
+<script src="meses.js"></script>
+<script>
+/* Mes a procesar (M): ?mes=AAAA-MM, o el último elegido, o el mes anterior al último con datos.
+   Se carga también M+1 si existe (window.TC_NEXT): EC emitidos y pagos hechos el mes siguiente. */
+(function () {
+  const meses = window.TC_MESES || [];
+  const q = new URLSearchParams(location.search).get("mes");
+  const hoy = new Date(), ant = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);
+  let mes = q || localStorage.getItem("gastosTCprod:mes") || `${ant.getFullYear()}-${String(ant.getMonth() + 1).padStart(2, "0")}`;
+  if (!/^\d{4}-\d\d$/.test(mes)) mes = `${ant.getFullYear()}-${String(ant.getMonth() + 1).padStart(2, "0")}`;
+  const sig = mes ? (([y, m]) => m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`)(mes.split("-").map(Number)) : "";
+  window.TC_MES = mes; window.TC_MES_SIG = sig; window.TC_DATA = null;
+  const w = s => document.write(s);
+  if (sig) w(`<script src="data_${sig}.js"><\/script><script>window.TC_NEXT = window.TC_DATA && window.TC_DATA.periodo === window.TC_MES_SIG ? window.TC_DATA : null; window.TC_DATA = null;<\/script>`);
+  if (mes) w(`<script src="data_${mes}.js"><\/script>`);
+  w(`<script>if (!window.TC_DATA) document.write('<script src="data_actual.js"><\\/script>');<\/script>`);
+})();
+</script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script src="importadores.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Estilo Bemmbo (Buk Finanzas), medido en app.bemmbo.com:
+   menú lateral azul marino #172554 con texto blanco, contenido blanco,
+   Montserrat en tablas y textos, Inter en menú, pestañas y botones. */
+:root{
+  --navy:#172554; --blue:#1d4ed8; --blue6:#2563eb; --blue5:#3b82f6;
+  --bg:#fff; --panel:#fff; --ink:#111827; --cell:#61686c; --muted:#6b7280; --line:#e5e7eb; --row:#f5f5f5;
+  --accent:#1d4ed8; --accent-soft:#eff6ff;
+  --warn:#92400e; --warn-soft:#fef3c7; --bad:#991b1b; --bad-soft:#fee2e2;
+  --ok:#166534; --ok-soft:#dcfce7; --info:#1e40af; --info-soft:#dbeafe;
+  --sh-sm:0 1px 2px 0 rgba(0,0,0,.05); --sh-lg:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);
+  --sh-xl:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);
+  --inter:Inter,ui-sans-serif,system-ui,sans-serif; --mont:Montserrat,ui-sans-serif,system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;font:13px/1.5 var(--mont);color:var(--ink);background:var(--bg);display:flex;min-height:100vh;-webkit-font-smoothing:antialiased}
+nav{width:240px;background:var(--navy);color:#fff;padding:20px 16px 12px;flex-shrink:0;position:sticky;top:0;height:100vh;font-family:var(--inter);display:flex;flex-direction:column}
+nav .brand{display:flex;gap:10px;align-items:center;padding:8px 8px 8px 10px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.1);border-radius:8px;box-shadow:var(--sh-lg);margin-bottom:18px}
+nav .logo{width:32px;height:32px;border-radius:8px;background:var(--blue5);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;flex-shrink:0}
+nav h1{font-size:13px;margin:0;color:#fff;font-weight:600;line-height:1.25}
+nav .per{font-size:11px;color:rgba(255,255,255,.6);line-height:1.3}
+nav .grp{font-size:14px;color:#fff;margin:14px 0 6px 4px;display:flex;align-items:center;gap:8px}
+nav .grp::before{content:"";width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.5)}
+nav a{display:flex;justify-content:space-between;align-items:center;padding:8px 8px 8px 22px;border-radius:8px;color:rgba(255,255,255,.9);text-decoration:none;margin-bottom:2px;cursor:pointer;font-size:13px;font-weight:500}
+nav a.top{padding-left:8px}
+nav a.sm{padding:6px 8px 6px 38px;font-size:12.5px;color:rgba(255,255,255,.75);position:relative}
+nav a.sm::before{content:"";position:absolute;left:26px;top:50%;width:5px;height:1px;background:rgba(255,255,255,.4)}
+nav a.par.on{background:transparent;font-weight:600}
+nav a:hover{background:rgba(255,255,255,.1)}
+nav a.on{background:rgba(255,255,255,.2);color:#fff}
+nav .cnt{font-size:10px;line-height:20px;min-width:20px;text-align:center;background:#fbbf24;color:var(--navy);border-radius:9999px;padding:0 6px;font-weight:600}
+nav .cnt.zero{background:rgba(255,255,255,.12);color:rgba(255,255,255,.7)}
+nav .foot{margin-top:auto;font-size:11px;color:rgba(255,255,255,.6);border-top:1px solid rgba(255,255,255,.12);padding-top:10px}
+nav .foot button{width:100%;margin-top:6px;background:rgba(255,255,255,.1);color:#fff;box-shadow:none;border:1px solid rgba(255,255,255,.12)}
+nav .foot button:hover{background:rgba(255,255,255,.2);opacity:1}
+main{flex:1;padding:24px 32px 60px;min-width:0}
+h2{margin:0 0 4px;font-size:18px;font-weight:500;color:var(--ink)}
+.sub{color:var(--muted);margin:0 0 18px;font-size:12px}
+.origen{display:flex;gap:28px;border-bottom:1px solid var(--line);margin:-24px -32px 22px;padding:0 32px;font-family:var(--inter)}
+.origen button{height:44px;border:0;border-radius:0;background:none;box-shadow:none;padding:0;font-size:13px;color:#64748b;border-bottom:2px solid transparent;margin-bottom:-1px}
+.origen button:hover{background:none;color:var(--ink);opacity:1}
+.origen button.on{color:var(--blue6);border-color:var(--blue6);font-weight:500}
+.origen .lbl{align-self:center;font-size:12px;color:var(--muted);margin-right:-12px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:20px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;box-shadow:var(--sh-sm)}
+.kpi .l{font-size:12px;color:var(--muted);font-weight:500} .kpi .v{font-size:22px;font-weight:600;margin-top:4px;color:var(--ink)} .kpi .s{font-size:12px;color:var(--muted)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.card h3{margin:0 0 12px;font-size:14px;font-weight:500;color:var(--ink)}
+table{border-collapse:collapse;width:100%}
+th{font-size:.6rem;line-height:.75rem;font-weight:500;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);background:#fff;position:sticky;top:0;z-index:1}
+td{padding:10px 16px;border-bottom:1px solid var(--row);vertical-align:top;color:var(--cell);font-size:12px}
+td b{color:var(--ink)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.click{cursor:pointer} tr.click:hover td{background:var(--row)}
+tr.sel td{background:#eff6ff}
+.tag{display:inline-flex;justify-content:center;font-size:12px;line-height:20px;padding:0 12px;border-radius:9999px;font-weight:600;white-space:nowrap}
+td:last-child>.tag:only-child{min-width:7rem}
+.t-pend{background:var(--warn-soft);color:var(--warn)} .t-ok{background:var(--ok-soft);color:var(--ok)}
+.t-info{background:var(--info-soft);color:var(--info)} .t-bad{background:var(--bad-soft);color:var(--bad)}
+.t-part{background:#dbeafe;color:#1e40af} .t-over{background:#ffedd5;color:#c2410c}
+.t-part-tx{color:#1e40af;font-weight:500} .t-over-tx{color:#c2410c;font-weight:500} .t-ok-tx{color:var(--ok);font-weight:500}
+.calce{display:grid;grid-template-columns:1fr 28px 1.25fr .9fr 1.5fr;gap:10px;align-items:center;border:1px solid var(--line);border-left-width:4px;border-radius:12px;padding:12px 16px;margin:12px 0;background:#fff}
+.calce.c-exacto{border-left-color:#16a34a;background:#f0fdf4} .calce.c-parcial{border-left-color:#2563eb;background:#eff6ff} .calce.c-sobre{border-left-color:#ea580c;background:#fff7ed}
+.calce .l{font:500 11px var(--inter);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px}
+.calce .l .muted{text-transform:none;letter-spacing:0}
+.calce .v{font-size:16px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.calce .op{font-size:20px;font-weight:600;color:var(--muted);text-align:center}
+.calce.c-parcial .dif .v{color:#1e40af} .calce.c-sobre .dif .v{color:#c2410c} .calce.c-exacto .dif .v{color:#16a34a}
+.calce .res .small{margin-top:4px;line-height:1.35}
+.calce-t{font:600 12px var(--inter);color:var(--ink);margin:14px 0 -4px}
+.calce-vacio{border:1px dashed var(--line);border-radius:12px;padding:10px 14px;margin:12px 0;color:var(--muted);font-size:12px}
+.cands td.dt{white-space:nowrap}
+.subnav{display:flex;gap:6px;margin:0 0 14px}
+.subnav button{border-radius:9999px;padding:6px 14px;font-size:13px;background:#fff}
+.subnav button.on{background:#eff6ff;border-color:#2563eb;color:#1d4ed8;font-weight:600}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;background:#f9fafb;margin:0 0 14px;gap:2px}
+.seg button{border:0;background:transparent;border-radius:8px;padding:6px 14px;font-size:13px}
+.seg button.on{background:#fff;box-shadow:var(--sh-sm);font-weight:600;color:var(--ink)}
+.seg .nb,.subnav .nb{display:inline-block;min-width:18px;padding:0 5px;margin-left:4px;border-radius:9999px;background:#fef3c7;color:#92400e;font-size:11px;line-height:18px;text-align:center}
+.t-mute{background:#f3f4f6;color:#374151}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.tabs{display:flex;gap:24px;border-bottom:1px solid var(--line);margin-bottom:12px;font-family:var(--inter)}
+.tabs button{border:0;background:none;padding:10px 0;cursor:pointer;color:#64748b;border-bottom:2px solid transparent;border-radius:0;font-size:13px;box-shadow:none;margin-bottom:-1px}
+.tabs button:hover{color:var(--ink);background:none;opacity:1}
+.tabs button.on{color:var(--blue6);border-color:var(--blue6);font-weight:500}
+input,select,textarea{font:13px var(--inter);padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#1e293b;box-shadow:var(--sh-sm);outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--blue5);box-shadow:0 0 0 3px rgba(59,130,246,.2)}
+input[type=checkbox],input[type=radio]{box-shadow:none;accent-color:var(--blue)}
+button{font:14px var(--inter);padding:8px 12px;border-radius:8px;border:0;background:#fff;color:#000;cursor:pointer;box-shadow:0 0 0 1px #e5e7eb,var(--sh-sm);transition:opacity .15s}
+button:hover{opacity:.8}
+button.pri{background:var(--blue);color:#fff;box-shadow:none}
+button.lnk{background:none;color:var(--blue6);padding:0;box-shadow:none;font-size:12px}
+button.lnk:hover{text-decoration:underline}
+button:disabled{opacity:.5;cursor:default}
+.muted{color:var(--muted)} .small{font-size:12px}
+.bar{height:6px;background:#e5e7eb;border-radius:9999px;overflow:hidden} .bar i{display:block;height:100%;background:var(--blue5);border-radius:9999px}
+.veil{position:fixed;inset:0;background:rgba(0,0,0,.25);opacity:0;pointer-events:none;transition:opacity .15s;z-index:9}
+.veil.on{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;right:0;width:760px;max-width:100%;height:100vh;background:#fff;box-shadow:var(--sh-xl);overflow:auto;padding:28px 40px;transform:translateX(100%);transition:transform .2s;z-index:10}
+.drawer.open{transform:none}
+.drawer h3{margin:0 0 4px;font-size:18px;font-weight:500;color:var(--ink);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.drawer h3 .tag{border-radius:6px}
+.drawer .right{background:none;box-shadow:none;color:#9ca3af;font-size:14px}
+.drawer .resumen{border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:16px 0;display:flex;justify-content:space-between;gap:16px;align-items:flex-start}
+.drawer .resumen .de{font-size:14px;font-weight:500;color:#000}
+.drawer .resumen .meta{font-size:12px;color:#334155}
+.drawer .resumen .amt{font-size:20px;font-weight:600;color:var(--ink);white-space:nowrap;text-align:right}
+.drawer .resumen .amt small{font-size:14px;font-weight:500;color:#475569}
+.grid2{display:grid;grid-template-columns:110px 1fr;gap:8px 10px;align-items:center;margin:10px 0}
+.grid3{display:grid;grid-template-columns:110px 160px 1fr;gap:8px 12px;align-items:center;margin:10px 0}
+.grid3 .desc{font-size:12px;color:var(--cell);line-height:1.35}
+.grid3 .desc b{font-weight:500;color:var(--ink)}
+.grid3 .desc.bad{color:var(--bad)}
+.sec{border-top:1px solid var(--line);padding-top:14px;margin-top:16px}
+.sec>b{font-size:16px;font-weight:500;color:var(--blue5)}
+.flag{font-size:12px;color:#b45309;margin-top:4px}
+.bulk{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 14px;border-radius:12px;display:none;gap:8px;align-items:center;z-index:8;box-shadow:var(--sh-lg);font-family:var(--inter)}
+.bulk.on{display:flex}
+.bulk input{width:120px}
+.right{float:right}
+.ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:#b45309}
+.note{background:var(--info-soft);color:#1e3a8a;border-radius:8px;padding:10px 12px;font-size:12px;margin-bottom:14px}
+.src{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-bottom:16px}
+.src .card{margin:0;padding:14px}
+.src h4{margin:0 0 4px;font-size:13px;font-weight:600;color:var(--ink)}
+.src .f{font-size:12px;color:var(--muted);min-height:32px;word-break:break-word}
+.src button{margin-top:6px;margin-right:4px}
+.implog{white-space:pre-wrap;font-size:12px;margin:-4px 0 12px}
+code{font-size:12px;background:#f3f4f6;color:#334155;padding:1px 5px;border-radius:4px}
+.cands tr{cursor:pointer} .cands tr:hover td{background:var(--row)}
+/* ---- UX: encabezados, tarjetas por ámbito, tablas ---- */
+main{max-width:1680px}
+.sub{max-width:920px}
+.page-h{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;margin-bottom:18px}
+.page-h .sub{margin-bottom:0}
+.mes-sel{display:flex;flex-direction:column;gap:4px;align-items:flex-end;flex-shrink:0;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:#f9fafb}
+.mes-sel label{font:500 11px var(--inter);color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.mes-sel select{min-width:190px;font-weight:500}
+.kpi .v .of{font-size:14px;font-weight:500;color:var(--muted)}
+.kpi .v.sm{font-size:15px;margin:6px 0 8px}
+.kpi-next{background:linear-gradient(135deg,#eff6ff,#fff 70%)}
+button.sm{font-size:13px;padding:6px 10px}
+.card{box-shadow:var(--sh-sm)}
+.card-h{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.card-h h3{margin:0 0 2px;font-size:15px;font-weight:600}
+.card-h .hint{font-size:12px;color:var(--muted)}
+.hdr-r{display:flex;align-items:center;gap:16px;flex-wrap:wrap;justify-content:flex-end}
+.hdr-ctl{display:flex;align-items:center;gap:8px}
+.hdr-ctl label{font-size:12px;color:var(--muted)}
+.hdr-ctl select{font-size:12px;padding:5px 8px}
+.resumen-g{display:flex;align-items:center;gap:8px}
+.cnt-txt{font-size:12px;color:var(--muted);white-space:nowrap}
+.grp{padding:0;overflow:hidden}
+.grp table th{background:#fafafa}
+.grp-sig{border-style:dashed;background:#fcfcfd}
+.grp-sig .card-h{background:transparent}
+.tcarga td{vertical-align:middle}
+.tcarga .fu{font-weight:500;color:var(--ink)}
+.tcarga .file{color:#374151;word-break:break-word}
+.tcarga .num{font-weight:600;color:var(--ink);font-size:13px}
+.tcarga tr.st-falta td:first-child{box-shadow:inset 3px 0 0 #ef4444}
+.tcarga tr.st-rev td:first-child{box-shadow:inset 3px 0 0 #f59e0b}
+td.d{white-space:nowrap}
+.empty{color:var(--muted);font-size:12px;padding:6px 0;margin:0}
+.card>table:only-child tr:last-child td,.grp table tr:last-child td{border-bottom:0}
+main ::-webkit-scrollbar,.drawer::-webkit-scrollbar{width:8px;height:8px}
+main ::-webkit-scrollbar-thumb,.drawer::-webkit-scrollbar-thumb{background:#d1d5db;border-radius:9999px}
+nav a,button,tr.click td{transition:background-color .12s,opacity .12s}
+.toolbar select,.toolbar input{height:34px}
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand"><div class="logo">TC</div><div><h1>Gastos con tarjeta</h1><div class="per" id="per"></div></div></div>
+  <a class="top" data-v="resumen">Resumen</a>
+  <div class="grp">1 · Carga de datos</div>
+  <a data-v="carga">Archivos del mes <span class="cnt" id="c-carga"></span></a>
+  <div class="grp">2 · Conciliación</div>
+  <a data-v="cargos" data-sub="" class="par">Cargos <span class="cnt" id="c-cargos"></span></a>
+  <a data-v="cargos" data-sub="libro" class="sm">Libro de compra <span class="cnt" id="c-sub-libro"></span></a>
+  <a data-v="cargos" data-sub="rend" class="sm">Rendiciones <span class="cnt" id="c-sub-rend"></span></a>
+  <a data-v="pagos" data-sub="" class="par">Pagos <span class="cnt" id="c-pagos"></span></a>
+  <div id="navPagos"></div>
+  <div class="grp">3 · Cierre</div>
+  <a data-v="concil">Conciliación por cuenta <span class="cnt" id="c-concil"></span></a>
+  <a data-v="export">Exportar</a>
+  <a data-v="config">Tarjetas y reglas</a>
+  <div class="foot">
+    <div id="saved">Avance guardado en este navegador</div>
+    <button id="btnSave">Descargar avance</button>
+    <button id="btnLoad">Cargar avance</button>
+    <input type="file" id="fileLoad" accept=".json" hidden>
+  </div>
+</nav>
+<main id="main"></main>
+<div class="veil" id="veil"></div>
+<aside class="drawer" id="drawer"></aside>
+<div class="bulk" id="bulk"></div>
+
+<script>
+"use strict";
+const D = window.TC_DATA;
+const KEY = "gastosTCprod:" + D.periodo;
+
+/* ---------- utilidades ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const clp = n => (n < 0 ? "-$" : "$") + Math.abs(Math.round(n)).toLocaleString("es-CL");
+const usd = n => (n < 0 ? "-US$ " : "US$ ") + Math.abs(n).toLocaleString("es-CL", {minimumFractionDigits:2, maximumFractionDigits:2});
+const money = (n, m) => m === "USD" ? usd(n) : clp(n);
+const norm = s => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+const fdate = s => s ? s.slice(8,10) + "-" + s.slice(5,7) + "-" + s.slice(2,4) : "";
+const daysBetween = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+const isCuenta = s => /^\d-\d-\d\d-\d\d$/.test(String(s || "").trim());
+const tokens = s => norm(s).replace(/[^A-Z ]/g, " ").split(" ").filter(t => t.length >= 3);
+const STOP = new Set(["SPA","LTDA","LIMITADA","CHILE","S.A","SOCIEDAD","COMERCIAL","EMPRESA","PAGO","LINEA","COMPRA","DIRECTA","DEL","LOS","LAS","AND","INC"]);
+const merchantKey = d => tokens(d).filter(t => !STOP.has(t)).slice(0, 2).join(" ") || norm(d);
+const rutSinDv = r => String(r || "").split("-")[0].replace(/\./g, "");
+
+/* ---------- estado ---------- */
+function lastDay(p) { const [y, m] = p.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); }
+const cardById = Object.fromEntries(D.cards.map(c => [c.id, c]));
+function impliedRate(card) {
+  if (card.moneda !== "USD") return 1;
+  const nacId = card.id.replace("-INT", "-NAC");
+  const tn = D.ec_tx.find(x => x.card === nacId && x.kind === "traspaso");
+  const ti = D.ec_tx.find(x => x.card === card.id && x.kind === "traspaso");
+  if (tn && ti && ti.monto) return Math.round(Math.abs(tn.monto / ti.monto) * 100) / 100;
+  return 950;
+}
+const DEFAULT_CFG = {
+  ctaBanco: "5-1-01-38", ccBanco: "20-011", ctaProveedores: "2-1-01-01",
+  tipoDocProv: "Proveedores", tipoDocTC: "", fechaComp: lastDay(D.periodo), ctaAjuste: "", incluirAjuste: {}, incluirCartola: true,
+  alias: "ENTEL=TELECOMUNICACIONES\nMAIHUE=BDEBUENO",
+  cards: Object.fromEntries(D.cards.map(c => [c.id, {aux: "", rate: impliedRate(c), numDoc: c.last4 + D.periodo.slice(2,4) + D.periodo.slice(5,7)}]))
+};
+let S = loadState();
+function loadState() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
+  s = s || {};
+  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {};
+  s.cfg = Object.assign(structuredClone(DEFAULT_CFG), s.cfg || {});
+  for (const c of D.cards) s.cfg.cards[c.id] = Object.assign({}, DEFAULT_CFG.cards[c.id], s.cfg.cards[c.id] || {});
+  return s;
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(S)); $("#saved").textContent = "Guardado " + new Date().toLocaleTimeString("es-CL"); }
+
+/* ---------- cargos y emparejamientos automáticos ---------- */
+const CARGO_KINDS = new Set(["compra", "comision", "interes", "impuesto", "traspaso"]);
+const CHARGES = D.ec_tx.filter(x => CARGO_KINDS.has(x.kind) && !(x.kind === "traspaso" && cardById[x.card].moneda === "USD"));
+const KIND_LABEL = {compra: "Compra", comision: "Comisión", interes: "Interés", impuesto: "Impuesto", traspaso: "Traspaso int."};
+
+// 1) clasificación manual existente (Excel "Clasificación TC Bancos")
+const CLAS = new Map();
+(function matchClasificacion() {
+  const used = new Set();
+  const passes = [(c, r) => c.fecha === r.fecha, (c, r) => daysBetween(c.fecha, r.fecha) <= 4, () => true];
+  for (const pass of passes) {
+    D.clasificacion.forEach((r, i) => {
+      if (used.has(i)) return;
+      const c = CHARGES.find(c => !CLAS.has(c.id) && c.card === r.card && c.kind === "compra" && Math.abs(c.monto - r.monto) < 0.005 && pass(c, r));
+      if (c) { CLAS.set(c.id, r); used.add(i); }
+    });
+  }
+})();
+function clasKind(r) {
+  const t = norm([r.bu, r.glosa, r.cuenta, r.cuenta_desc].join(" "));
+  if (t.includes("CABIFY")) return "CABIFY";
+  if (t.includes("UBER")) return "UBER";
+  if (t.includes("LIBRO DE COMPRA")) return "LIBRO";
+  if (t.includes("RENDICI")) return "RENDICION";
+  if (isCuenta(r.cuenta)) return "CUENTA";
+  return "OTRO";
+}
+
+// 2) Cabify / Uber
+const MOV = new Map();
+(function matchMovilidad() {
+  const used = new Set();
+  for (const fuente of ["CABIFY", "UBER"]) {
+    const pool = D.movilidad.map((m, i) => ({...m, i})).filter(m => m.fuente === fuente && m.moneda === "CLP");
+    const chs = CHARGES.filter(c => CLAS.has(c.id) && clasKind(CLAS.get(c.id)) === fuente);
+    for (const c of chs) {
+      const m = pool.find(m => !used.has(m.i) && Math.abs(m.monto - c.monto) < 0.5);
+      if (m) { used.add(m.i); MOV.set(c.id, [m]); }
+    }
+    const rest = chs.filter(c => !MOV.has(c.id));
+    const restPool = pool.filter(m => !used.has(m.i));
+    const sum = restPool.reduce((a, m) => a + m.monto, 0);
+    if (rest.length === 1 && Math.abs(sum - rest[0].monto) < 1) { MOV.set(rest[0].id, restPool); restPool.forEach(m => used.add(m.i)); }
+  }
+})();
+
+// 3) Libro de compra (exacto, varias facturas, o con propina 10%)
+function aliasMap() {
+  const m = {};
+  for (const l of (S.cfg.alias || "").split("\n")) { const [a, b] = l.split("="); if (a && b) m[norm(a)] = norm(b).split(/[ ,]+/); }
+  return m;
+}
+function libroCandidates(c, extraText) {
+  const al = aliasMap();
+  let tk = tokens(c.desc + " " + (extraText || "")).filter(t => !STOP.has(t));
+  tk = tk.concat(...tk.map(t => al[t] || []));
+  return D.libro_compra.map((d, i) => ({...d, i})).filter(d => {
+    const rt = tokens(d.razon);
+    return tk.some(t => rt.includes(t));
+  });
+}
+function subsetSum(items, target, tol, maxK = 4) {
+  const n = Math.min(items.length, 18);
+  const res = [];
+  (function rec(start, k, acc, pick) {
+    if (res.length) return;
+    if (pick.length && Math.abs(acc - target) <= tol) { res.push(pick.slice()); return; }
+    if (k === maxK) return;
+    for (let i = start; i < n; i++) { pick.push(items[i]); rec(i + 1, k + 1, acc + items[i].total, pick); pick.pop(); }
+  })(0, 0, 0, []);
+  return res[0] || null;
+}
+const LIBRO = new Map();
+(function matchLibro() {
+  const used = new Set();
+  const chs = CHARGES.filter(c => CLAS.has(c.id) && clasKind(CLAS.get(c.id)) === "LIBRO");
+  const cands = c => { const r = CLAS.get(c.id); return libroCandidates(c, r.glosa + " " + r.cuenta).filter(d => !used.has(d.i)); };
+  // pasada 1: una factura exacta; 2: varias facturas; 3: con propina 10%
+  const passes = [
+    c => { const d = cands(c).find(d => Math.abs(d.total - c.monto) < 0.5); return d ? {docs: [d], propina: 0} : null; },
+    c => { const p = subsetSum(cands(c), c.monto, 0.5); return p ? {docs: p, propina: 0} : null; },
+    c => { const cd = cands(c); const p = subsetSum(cd.map(d => ({...d, total: Math.round(d.total * 1.1)})), c.monto, 1.5);
+           if (!p) return null; const docs = p.map(x => cd.find(d => d.i === x.i)); return {docs, propina: c.monto - docs.reduce((a, d) => a + d.total, 0)}; }
+  ];
+  for (const pass of passes) for (const c of chs) {
+    if (LIBRO.has(c.id)) continue;
+    const m = pass(c);
+    if (m) { m.docs.forEach(d => used.add(d.i)); LIBRO.set(c.id, m); }
+  }
+})();
+
+// 4) Rendiciones
+const REND = new Map(D.rendiciones.map(r => [String(r.id), r]));
+function rendIdOf(r) { const m = norm([r.glosa, r.cuenta, r.cuenta_desc, r.bu].join(" ")).match(/ID\s*:?\s*(\d{3,6})/); return m ? m[1] : null; }
+
+// duplicados y cruces
+const FLAGS = new Map();
+(function flags() {
+  const add = (id, f) => { if (!FLAGS.has(id)) FLAGS.set(id, []); FLAGS.get(id).push(f); };
+  const compras = CHARGES.filter(c => c.kind === "compra" && c.monto > 0 && c.src !== "cartola");
+  for (const c of compras) {
+    const k = CLAS.get(c.id);
+    if (k && (clasKind(k) === "CABIFY" || clasKind(k) === "UBER")) continue;
+    const dup = compras.filter(o => o.id !== c.id && o.card === c.card && Math.abs(o.monto - c.monto) < 0.005 && merchantKey(o.desc) === merchantKey(c.desc));
+    if (dup.length) add(c.id, "Posible duplicado: mismo comercio y monto el " + dup.map(o => fdate(o.fecha)).join(", "));
+    const mk = merchantKey(c.desc);
+    const deb = D.cartola_cargos.filter(d => merchantKey(d.desc).split(" ").some(t => t.length > 3 && mk.includes(t)) && cardById[c.card].moneda === "CLP" && Math.abs(d.monto - c.monto) < 1);
+    if (deb.length) add(c.id, "También aparece en la cartola (" + deb[0].banco_nombre + ") el " + deb.map(d => fdate(d.fecha)).join(", "));
+  }
+  for (const c of CHARGES) if (c.monto < 0 && c.kind === "compra") add(c.id, "Abono o reverso del comercio: queda con signo negativo");
+})();
+
+/* ---------- resolución de cada cargo ---------- */
+function clpOf(c) { return cardById[c.card].moneda === "USD" ? Math.round(c.monto * S.cfg.cards[c.card].rate) : c.monto; }
+function libroLines(c, docs, propina, glosa) {
+  // cargo menor que las facturas (parcialmente resuelto): se rebaja a proveedores solo lo pagado con la tarjeta, factura por factura
+  let resto = propina < 0 ? docs.reduce((a, d) => a + d.total, 0) + propina : Infinity;
+  const L = docs.map(d => { const m = Math.min(d.total, Math.max(resto, 0)); resto -= m;
+    return {cuenta: S.cfg.ctaProveedores, cc: "", glosa: (d.razon || "").slice(0, 60), monto: m, aux: rutSinDv(d.rut), tipoDoc: S.cfg.tipoDocProv, numDoc: d.folio, fechaDoc: d.fecha, total: d.total}; }).filter(l => l.monto);
+  if (propina > 0) L.push({cuenta: docs[0].cuenta || "5-1-01-48", cc: docs[0].cc || "", glosa: "Propina " + (glosa || c.desc), monto: propina});
+  return L;
+}
+function resolve(c) {
+  const amt = clpOf(c);
+  const o = S.over[c.id];
+  const base = {flags: FLAGS.get(c.id) || [], amt};
+  if (o) {
+    if (o.modo === "clasificar") return {...base, status: "ok", via: "Manual", fuente: "Clasificado", lines: [{cuenta: o.cuenta, cc: o.cc, glosa: o.glosa || c.desc, monto: amt}]};
+    if (o.modo === "libro") { const docs = o.docs.map(i => D.libro_compra[i]); const s = docs.reduce((a, d) => a + d.total, 0);
+      return {...base, status: "ok", via: "Manual", fuente: "Libro de compra", detalle: docs.map(d => d.razon + " F" + d.folio).join(", "), contra: s, contraTxt: docs.length + (docs.length > 1 ? " facturas" : " factura"), lines: libroLines(c, docs, amt - s, o.glosa)}; }
+    if (o.modo === "rendicion") { const r = REND.get(String(o.id));
+      return {...base, status: "ok", via: "Manual", fuente: "Rendición", detalle: "ID " + o.id + " " + (r ? r.persona + " · " + r.desc : ""), contra: rendCLP(r), contraTxt: "Rendición " + o.id, lines: [{cuenta: r.cuenta, cc: r.cc, glosa: ("Rend " + o.id + " " + r.desc).slice(0, 60), monto: amt}]}; }
+    if (o.modo === "movilidad") { const ms = o.idx.map(i => D.movilidad[i]); return {...base, status: "ok", via: "Manual", fuente: ms[0].fuente === "UBER" ? "Uber" : "Cabify", contra: movCLP(ms), contraTxt: ms.length + (ms.length > 1 ? " viajes" : " viaje"), lines: movLines(c, ms, amt)}; }
+  }
+  if (c.src === "cartola") {
+    const k = c.cart;
+    if (!isCuenta(k.cuenta) && c.kind !== "compra") return {...base, status: "ok", via: "Regla bancaria", fuente: "Cargo bancario", lines: [{cuenta: S.cfg.ctaBanco, cc: S.cfg.ccBanco, glosa: c.desc.slice(0, 60), monto: amt}]};
+    if (isCuenta(k.cuenta)) return {...base, status: "ok", via: "Clasificación en la cartola", fuente: "Clasificado", lines: [{cuenta: String(k.cuenta).trim(), cc: k.cc || "", glosa: String(k.glosa || c.desc).slice(0, 60), monto: amt}]};
+    const rid = /^\d{3,6}$/.test(String(k.id_rend ?? "")) ? String(k.id_rend) : null, rr = rid && REND.get(rid);
+    if (rr && isCuenta(rr.cuenta)) return {...base, status: "ok", via: "Rendición " + rid, fuente: "Rendición", detalle: rr.persona + " · " + rr.desc, contra: rendCLP(rr), contraTxt: "Rendición " + rid,
+      lines: [{cuenta: rr.cuenta, cc: rr.cc, glosa: ("Rend " + rid + " " + rr.desc).slice(0, 60), monto: amt}]};
+    const rule0 = S.rules[merchantKey(c.desc)];
+    if (rule0) return {...base, status: "ok", via: "Regla: " + merchantKey(c.desc), fuente: "Clasificado", lines: [{cuenta: rule0.cuenta, cc: rule0.cc, glosa: (rule0.glosa || c.desc).slice(0, 60), monto: amt}]};
+    return {...base, status: "pend", via: "", fuente: "Sin clasificar", nota: [k.glosa, k.cuenta].filter(Boolean).join(" · "), lines: []};
+  }
+  if (c.kind === "traspaso") {
+    const intId = c.card.replace("-NAC", "-INT");
+    return {...base, status: "ok", via: "Automático", fuente: "Traspaso deuda internacional", traspaso: true,
+      lines: [{cuenta: cardById[c.card].cuenta, cc: "", glosa: "Traspaso deuda int. " + cardById[c.card].titular, monto: amt, aux: (S.cfg.cards[intId] || {}).aux, tipoDoc: S.cfg.tipoDocTC, numDoc: (S.cfg.cards[intId] || {}).numDoc}]};
+  }
+  if (c.kind !== "compra") return {...base, status: "ok", via: "Regla bancaria", fuente: "Cargo bancario", lines: [{cuenta: S.cfg.ctaBanco, cc: S.cfg.ccBanco, glosa: (c.desc + " " + cardById[c.card].titular).slice(0, 60), monto: amt}]};
+  const r = CLAS.get(c.id);
+  if (r) {
+    const k = clasKind(r);
+    if (k === "CUENTA") return {...base, status: "ok", via: "Clasificación TC", fuente: "Clasificado", lines: [{cuenta: r.cuenta, cc: r.cc || "", glosa: (r.glosa || c.desc).slice(0, 60), monto: amt}]};
+    if (k === "CABIFY" || k === "UBER") {
+      const ms = MOV.get(c.id);
+      if (ms) { const miss = ms.some(m => !m.cc); return {...base, status: miss ? "pend" : "ok", via: "Archivo " + k.toLowerCase(), fuente: k === "UBER" ? "Uber" : "Cabify",
+        detalle: ms.length === 1 ? ms[0].persona + " · " + ms[0].code : ms.length + " viajes", contra: movCLP(ms), contraTxt: ms.length + (ms.length > 1 ? " viajes" : " viaje"), nota: miss ? "Falta centro de costo en el archivo " + k.toLowerCase() : "", lines: movLines(c, ms, amt)}; }
+      return {...base, status: "pend", via: "Clasificación TC", fuente: k === "UBER" ? "Uber" : "Cabify", nota: "No se encontró el mismo monto en el archivo " + k.toLowerCase(), lines: []};
+    }
+    if (k === "LIBRO") {
+      const m = LIBRO.get(c.id);
+      if (m) return {...base, status: "ok", via: m.propina ? "Libro de compra + propina" : "Libro de compra", fuente: "Libro de compra",
+        detalle: m.docs.map(d => d.razon + " F" + d.folio).join(", "), contra: m.docs.reduce((a, d) => a + d.total, 0), contraTxt: m.docs.length + (m.docs.length > 1 ? " facturas" : " factura"), lines: libroLines(c, m.docs, m.propina, r.glosa)};
+      return {...base, status: "pend", via: "Clasificación TC", fuente: "Libro de compra", nota: "La clasificación dice libro de compra, pero no hay facturas que sumen " + clp(amt), lines: []};
+    }
+    if (k === "RENDICION") {
+      const id = rendIdOf(r), rr = id && REND.get(id);
+      if (rr) return {...base, status: "ok", via: "Rendición " + id, fuente: "Rendición", detalle: rr.persona + " · " + rr.desc + " (" + rr.archivo + ")", contra: rendCLP(rr), contraTxt: "Rendición " + id,
+        lines: [{cuenta: rr.cuenta, cc: rr.cc, glosa: ("Rend " + id + " " + rr.desc).slice(0, 60), monto: amt}]};
+      return {...base, status: "pend", via: "Clasificación TC", fuente: "Rendición", nota: id ? "No encontré la rendición ID " + id : "Rendición pendiente (sin ID)", lines: []};
+    }
+  }
+  if (c.monto < 0) {
+    const orig = CHARGES.find(o => o.id !== c.id && o.card === c.card && o.monto > 0 && merchantKey(o.desc) === merchantKey(c.desc) && CLAS.has(o.id) && clasKind(CLAS.get(o.id)) === "CUENTA");
+    if (orig) { const r0 = CLAS.get(orig.id);
+      return {...base, status: "ok", via: "Reverso del cargo del " + fdate(orig.fecha), fuente: "Clasificado", lines: [{cuenta: r0.cuenta, cc: r0.cc || "", glosa: ("Reverso " + (r0.glosa || c.desc)).slice(0, 60), monto: amt}]}; }
+  }
+  const rule = S.rules[merchantKey(c.desc)];
+  if (rule) return {...base, status: "ok", via: "Regla: " + merchantKey(c.desc), fuente: "Clasificado", lines: [{cuenta: rule.cuenta, cc: rule.cc, glosa: (rule.glosa || c.desc).slice(0, 60), monto: amt}]};
+  return {...base, status: "pend", via: "", fuente: "Sin clasificar", nota: r ? "Clasificación sin cuenta: " + (r.glosa || "") : "", lines: []};
+}
+function movLines(c, ms, amt) {
+  if (ms.length === 1) return [{cuenta: ms[0].cuenta || "5-1-01-72", cc: ms[0].cc || "", glosa: (ms[0].fuente + " " + ms[0].persona).slice(0, 60), monto: amt}];
+  const g = {};
+  for (const m of ms) { const k = (m.cuenta || "5-1-01-72") + "|" + (m.cc || ""); g[k] = (g[k] || 0) + m.monto; }
+  const tot = ms.reduce((a, m) => a + m.monto, 0); let acc = 0; const keys = Object.keys(g);
+  return keys.map((k, i) => { const [cuenta, cc] = k.split("|"); const v = i === keys.length - 1 ? amt - acc : Math.round(amt * g[k] / tot); acc += v;
+    return {cuenta, cc, glosa: (ms[0].fuente + " " + D.periodo_label).slice(0, 60), monto: v}; });
+}
+/* ---------- calce entre el monto de origen y su contrapartida ----------
+   exacto: diferencia menor a $1 · parcial: el origen es menor que la contrapartida · sobre: el origen la supera */
+const rendCLP = r => r && (!r.divisa || r.divisa === "CLP") && r.monto ? r.monto : null;
+const movCLP = ms => ms.every(m => m.moneda === "CLP") ? ms.reduce((a, m) => a + m.monto, 0) : null;
+function calce(origen, contra) {
+  if (contra == null || isNaN(contra)) return null;
+  const dif = Math.round(origen - contra);
+  return {origen, contra, dif, tipo: Math.abs(dif) < 1 ? "exacto" : dif < 0 ? "parcial" : "sobre"};
+}
+const ESTADO = {
+  pend: '<span class="tag t-pend">Pendiente</span>',
+  exacto: '<span class="tag t-ok">Resuelto</span>', ok: '<span class="tag t-ok">Resuelto</span>',
+  parcial: '<span class="tag t-part">Parcialmente resuelto</span>', sobre: '<span class="tag t-over">Resuelto sobrecargo</span>'
+};
+function estadoTag(r) { return r.status !== "ok" ? ESTADO.pend : ESTADO[r.calce ? r.calce.tipo : "ok"]; }
+// bloque visual: monto de origen frente a la contrapartida, con la diferencia y el resultado
+function calceHtml(k, etqO, etqC, txtC) {
+  if (!k) return "";
+  const res = {exacto: ["Calce exacto", "t-ok", "Los montos coinciden."], parcial: ["Parcialmente resuelto", "t-part", etqO + " es menor que " + etqC.toLowerCase() + ": queda saldo de la contrapartida sin cubrir."],
+    sobre: ["Resuelto sobrecargo", "t-over", etqO + " supera a " + etqC.toLowerCase() + ": hay un sobrecargo por la diferencia."]}[k.tipo];
+  return `<div class="calce c-${k.tipo}"><div class="cb"><div class="l">${esc(etqO)}</div><div class="v">${clp(k.origen)}</div></div>
+   <div class="op">${k.tipo === "exacto" ? "=" : k.tipo === "parcial" ? "&lt;" : "&gt;"}</div>
+   <div class="cb"><div class="l">${esc(etqC)}${txtC ? ` <span class="muted">· ${esc(txtC)}</span>` : ""}</div><div class="v">${clp(k.contra)}</div></div>
+   <div class="cb dif"><div class="l">Diferencia</div><div class="v">${k.dif ? clp(k.dif) : "$0"}</div></div>
+   <div class="cb res"><span class="tag ${res[1]}">${res[0]}</span><div class="small muted">${res[2]}</div></div></div>`;
+}
+// etiqueta de cada candidato: cuánto difiere del monto de origen y qué estado dejaría
+function difTag(origen, v) {
+  const k = calce(origen, v); if (!k) return '<span class="small muted">otra moneda</span>';
+  return k.tipo === "exacto" ? '<span class="tag t-ok">Calce exacto</span>'
+    : `<span class="small ${k.tipo === "parcial" ? "t-part-tx" : "t-over-tx"}">dif. ${clp(k.dif)}<br>${k.tipo === "parcial" ? "parcial" : "sobrecargo"}</span>`;
+}
+let RES = new Map();
+function recompute() { RES = new Map(CHARGES.map(c => { const r = resolve(c); if (r.status === "ok" && r.contra != null) r.calce = calce(r.amt, r.contra); return [c.id, r]; })); }
+
+/* ---------- pagos ---------- */
+function pagosModel() {
+  const ecPagos = D.ec_tx.filter(x => x.kind === "pago").map(x => ({...x, monto: -x.monto}));
+  const mayorPagos = [];
+  for (const [cta, m] of Object.entries(D.mayor)) m.lineas.forEach((l, i) => { if (l.fecha.startsWith(D.periodo) && l.debe > 0) mayorPagos.push({...l, cta, key: cta + "#" + i}); });
+  const usedE = new Set(), usedM = new Set();
+  // lo conciliado a mano se reserva primero, para que el cruce automático no lo tome
+  for (const p of D.pagos) { const man = S.pagos[p.id] || {}; if (man.ec) usedE.add(man.ec); if (man.my) usedM.add(man.my); }
+  const rows = D.pagos.map(p => {
+    const man = S.pagos[p.id] || {};
+    const e = man.ec ? ecPagos.find(x => x.id === man.ec) : ecPagos.find(x => !usedE.has(x.id) && cardById[x.card].banco === p.banco && Math.abs(x.monto - p.monto) < 1 && daysBetween(x.fecha, p.fecha) <= 6);
+    if (e) usedE.add(e.id);
+    const m = man.my ? mayorPagos.find(x => x.key === man.my)
+          : mayorPagos.find(x => !usedM.has(x.key) && x.cta === (cardById[(e || {}).card] || {}).cuenta && Math.abs(x.debe - p.monto) < 1 && daysBetween(x.fecha, p.fecha) <= 6)
+          || mayorPagos.find(x => !usedM.has(x.key) && Math.abs(x.debe - p.monto) < 1 && daysBetween(x.fecha, p.fecha) <= 6);
+    if (m) usedM.add(m.key);
+    const status = e && m ? "ok" : "pend";
+    const kE = e ? calce(p.monto, e.monto) : null, kM = m ? calce(p.monto, m.debe) : null;
+    const malo = [kE, kM].find(k => k && k.tipo !== "exacto");
+    return {...p, ec: e, my: m, status, kE, kM, tipo: status !== "ok" ? "pend" : malo ? malo.tipo : "exacto", manual: !!(man.ec || man.my)};
+  });
+  return {rows, ecPagos, mayorPagos, ecSolo: ecPagos.filter(x => !usedE.has(x.id)), mySolo: mayorPagos.filter(x => !usedM.has(x.key))};
+}
+
+/* ---------- conciliación por cuenta ---------- */
+function concilModel() {
+  const out = [];
+  for (const [cta, m] of Object.entries(D.mayor)) {
+    const cards = D.cards.filter(c => c.cuenta === cta);
+    const L = m.lineas;
+    const sum = f => L.filter(f).reduce((a, l) => a + l.debe - l.haber, 0);
+    const tr = l => /TRASPASO/i.test(l.glosa || "");
+    const pagos = sum(l => l.debe > 0 && !tr(l));
+    const rend = sum(l => l.haber > 0 && !tr(l));
+    const otros = sum(l => true) - pagos - rend;
+    const saldo = m.saldo_inicial + pagos + rend + otros; // deudor (+)
+    let asientoHaber = 0, pendientes = 0, pendMonto = 0;
+    for (const c of CHARGES) if (cardById[c.card].cuenta === cta) {
+      const r = RES.get(c.id);
+      if (r.status === "ok") asientoHaber += r.traspaso ? 0 : r.amt; else { pendientes++; pendMonto += r.amt; }
+    }
+    const deudaEC = cards.reduce((a, c) => a + (c.moneda === "USD" ? Math.round(c.facturado * S.cfg.cards[c.id].rate) : c.facturado), 0);
+    const proyectado = saldo - asientoHaber; // deudor(+) / acreedor(-)
+    // ajuste al Haber que deja el saldo acreedor igual a la deuda del EC, una vez registrados los pendientes
+    const dif = proyectado + deudaEC - pendMonto;
+    out.push({cta, nombre: m.nombre, cards, saldoInicial: m.saldo_inicial, pagos, rend, otros, saldo, asientoHaber, pendientes, pendMonto, deudaEC, proyectado, dif, lineas: L.filter(l => l.fecha.startsWith(D.periodo))});
+  }
+  return out;
+}
+
+/* ---------- asiento ---------- */
+function asiento() {
+  const lines = []; const porCard = {};
+  for (const c of CHARGES) {
+    const r = RES.get(c.id); if (r.status !== "ok") continue;
+    if (c.src === "cartola" && !S.cfg.incluirCartola) continue;
+    for (const l of r.lines) lines.push({...l, debe: l.monto, haber: 0, fecha: cardById[c.card].fecha_ec, ref: c.id});
+    porCard[c.card] = (porCard[c.card] || 0) + r.amt;
+  }
+  for (const [cid, tot] of Object.entries(porCard)) {
+    const k = cardById[cid], cf = S.cfg.cards[cid];
+    lines.push({cuenta: k.cuenta, cc: "", glosa: (k.virtual ? "Cargos cartola " + k.titular + " " + D.periodo_label : "EC " + (k.tipo === "NACIONAL" ? "TC Nac " : "TC Int ") + k.titular + " " + fdate(k.fecha_ec)).slice(0, 60), debe: 0, haber: tot, aux: k.virtual ? "" : cf.aux, tipoDoc: S.cfg.tipoDocTC, numDoc: cf.numDoc, fecha: k.fecha_ec, fechaDoc: k.fecha_ec, total: tot});
+  }
+  const cm = concilModel();
+  for (const x of cm) if (S.cfg.incluirAjuste[x.cta] && S.cfg.ctaAjuste && Math.round(x.dif)) {
+    const v = Math.round(x.dif), f = D.periodo + "-28";
+    lines.push({cuenta: x.cta, cc: "", glosa: "Ajuste saldo histórico " + x.nombre.slice(0, 30), debe: v < 0 ? -v : 0, haber: v > 0 ? v : 0, fecha: f});
+    lines.push({cuenta: S.cfg.ctaAjuste, cc: "", glosa: "Ajuste saldo histórico " + x.nombre.slice(0, 30), debe: v > 0 ? v : 0, haber: v < 0 ? -v : 0, fecha: f});
+  }
+  return lines;
+}
+function softlandRow(l) {
+  const c = new Array(38).fill("");
+  const g = String(l.glosa || "").replace(/[,;\r\n]/g, " ").slice(0, 60);
+  c[0] = l.cuenta; c[1] = Math.round(l.debe); c[2] = Math.round(l.haber); c[3] = g;
+  // fecha del comprobante = cierre del mes; la fecha del EC queda como fecha del documento auxiliar
+  c[15] = l.cc || ""; c[21] = fdate(l.aux && l.fechaDoc ? l.fechaDoc : S.cfg.fechaComp); c[22] = c[21];
+  if (l.aux) { c[18] = l.aux; c[19] = l.tipoDoc || ""; c[20] = l.numDoc || ""; c[23] = l.tipoDoc || ""; c[24] = l.numDoc || ""; c[35] = Math.round(l.total || l.debe || l.haber); }
+  c[36] = "S"; c[37] = "N";
+  return c.join(",");
+}
+function cp1252(str) { const b = new Uint8Array(str.length); for (let i = 0; i < str.length; i++) { const k = str.charCodeAt(i); b[i] = k < 256 ? k : 63; } return b; }
+function download(name, data, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([data], {type})); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
+
+/* ---------- vistas ---------- */
+/* Cargos: lo que se respalda con un documento (libro de compra, rendición).
+   Pagos: lo que se concilia por medio de pago: TCs (cargos de los EC clasificados directo y pagos de tarjeta) y cada cartola bancaria. */
+let SUB = "libro", PT = "cargos";
+const CART_NOM = {SCOTIA: "Cartola Scotia", SCOTIA_DEB: "Cartola Scotia Débito"};
+const SUBS = {libro: {v: "cargos", t: "Libro de compra", d: "Cargos que se respaldan con facturas del libro de compra. Haz clic en uno para vincularlo con sus facturas y comparar montos."},
+  rend: {v: "cargos", t: "Rendiciones", d: "Cargos que se respaldan con una rendición de gastos. Haz clic en uno para vincularlo con su rendición y comparar montos."},
+  tc: {v: "pagos", t: "TCs", d: "Cargos de los estados de cuenta que se clasifican directo (clasificación del banco, Cabify o Uber, reglas por comercio, comisiones y traspasos) y los pagos de cada tarjeta."}};
+for (const b of ["SCOTIA", "SCOTIA_DEB", ...D.cards.filter(k => k.virtual).map(k => k.banco).filter(b => !CART_NOM[b])])
+  SUBS["cart:CART-" + b] = {v: "pagos", t: CART_NOM[b] || "Cartola " + ((cardById["CART-" + b] || {}).titular || b), d: "Cargos directos de la cuenta corriente (débitos y comisiones) que no pasan por un estado de cuenta. Haz clic en uno para clasificarlo; entran al asiento del mes."};
+const subsDe = v => Object.keys(SUBS).filter(k => SUBS[k].v === v);
+const subId = k => "c-sub-" + k.replace(/[^a-z0-9]/gi, "_");
+function grupoCargo(c, r) { if (cardById[c.card].virtual) return "cart:" + c.card; return r.fuente === "Libro de compra" ? "libro" : r.fuente === "Rendición" ? "rend" : "tc"; }
+let VIEW = "resumen", TAB = "pend", FILT = {card: "", fuente: "", q: ""}, SEL = new Set(), OPEN = null, OPENP = null;
+
+function counts() {
+  const pg = g => CHARGES.filter(c => { const r = RES.get(c.id); return r.status === "pend" && grupoCargo(c, r) === g; }).length;
+  const pend = pg("libro") + pg("rend");
+  const pm = pagosModel(), ppTC = pm.rows.filter(r => r.status === "pend").length + pm.ecSolo.length;
+  const pp = ppTC + subsDe("pagos").reduce((a, k) => a + pg(k), 0);
+  const cm = concilModel().filter(x => Math.abs(x.dif) >= 1).length;
+  const set = (id, n) => { const e = $(id); e.textContent = n; e.classList.toggle("zero", !n); };
+  set("#c-cargos", pend); for (const k of Object.keys(SUBS)) set("#" + subId(k), pg(k) + (k === "tc" ? ppTC : 0)); set("#c-carga", cargaFaltan()); set("#c-pagos", pp); set("#c-concil", cm);
+}
+function render() {
+  if (SUBS[SUB] && SUBS[SUB].v !== VIEW && (VIEW === "cargos" || VIEW === "pagos")) SUB = subsDe(VIEW)[0];
+  recompute(); counts();
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.v === VIEW && (a.dataset.sub === undefined || !a.dataset.sub || a.dataset.sub === SUB)));
+  $("#main").innerHTML = ({resumen: vResumen, carga: vCarga, cargos: vCargos, pagos: vPagos, concil: vConcil, export: vExport, config: vConfig})[VIEW]();
+  bind();
+  if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else closeDrawer();
+}
+function cardLabel(k) { if (k.virtual) return "Cartola · " + k.titular; return k.titular + " · " + (k.banco === "BCHILE" ? "BChile" : "Scotia") + " " + (k.tipo === "NACIONAL" ? "Nac" : "Int") + " ·" + k.last4; }
+
+function vResumen() {
+  const all = CHARGES.map(c => [c, RES.get(c.id)]);
+  const ok = all.filter(([, r]) => r.status === "ok"), pend = all.filter(([, r]) => r.status === "pend");
+  const pm = pagosModel(), cm = concilModel();
+  const pctOk = Math.round(100 * ok.length / all.length);
+  let h = `<h2>Resumen ${esc(D.periodo_label)}</h2><p class="sub">Estados de cuenta de ${D.cards.filter(k => !k.virtual).length} tarjetas, cartolas, rendiciones, libro de compra y mayor. Datos leídos el ${esc(D.generado.replace("T", " "))}.</p>
+  <div class="kpis">
+   <div class="kpi"><div class="l">Cargos resueltos</div><div class="v">${ok.length} / ${all.length}</div><div class="bar"><i style="width:${pctOk}%"></i></div></div>
+   <div class="kpi"><div class="l">Pendientes de clasificar</div><div class="v ${pend.length ? "warn" : "ok"}">${pend.length}</div><div class="s">${clp(pend.reduce((a, [, r]) => a + r.amt, 0))}</div></div>
+   <div class="kpi"><div class="l">Pagos conciliados (cartola, EC, mayor)</div><div class="v">${pm.rows.filter(r => r.status === "ok").length} / ${pm.rows.length}</div><div class="s">${pm.ecSolo.length} pagos del EC sin cartola</div></div>
+   <div class="kpi"><div class="l">Avisos (duplicados, débito, reversos)</div><div class="v">${FLAGS.size}</div><div class="s">revisar en Cargos</div></div>
+  </div>
+  <div class="card"><h3>Por tarjeta</h3><table><tr><th>Tarjeta</th><th>EC</th><th>Período</th><th class="n">Facturado por pagar</th><th class="n">Cargos</th><th>Avance</th><th class="n">Pendiente</th></tr>`;
+  for (const k of D.cards) {
+    const cs = all.filter(([c]) => c.card === k.id), o = cs.filter(([, r]) => r.status === "ok").length;
+    const pm2 = cs.filter(([, r]) => r.status === "pend").reduce((a, [, r]) => a + r.amt, 0);
+    h += `<tr class="click" data-go-card="${k.id}"><td>${esc(cardLabel(k))}<div class="small muted">${esc(k.archivo)}</div></td><td class="d">${fdate(k.fecha_ec)}</td><td class="small">${fdate(k.desde)} al ${fdate(k.hasta)}</td>
+      <td class="n">${k.virtual ? "—" : money(k.facturado, k.moneda)}</td><td class="n">${cs.length}</td><td style="width:140px"><div class="bar"><i style="width:${cs.length ? 100 * o / cs.length : 100}%"></i></div><span class="small muted">${o}/${cs.length}</span></td><td class="n">${pm2 ? clp(pm2) : "—"}</td></tr>`;
+  }
+  h += `</table></div><div class="card"><h3>Conciliación por cuenta</h3><table><tr><th>Cuenta</th><th class="n">Saldo mayor 31-${D.periodo.slice(5)}</th><th class="n">Asiento propuesto (Haber)</th><th class="n">Deuda según EC</th><th class="n">Diferencia</th></tr>`;
+  for (const x of cm) h += `<tr class="click" data-go="concil"><td>${x.cta} ${esc(x.nombre)}</td><td class="n">${saldoTxt(x.saldo)}</td><td class="n">${clp(x.asientoHaber)}</td><td class="n">${clp(x.deudaEC)}</td><td class="n ${Math.abs(x.dif) >= 1 ? "bad" : "ok"}">${clp(x.dif)}</td></tr>`;
+  return h + `</table></div>`;
+}
+function saldoTxt(s) { return clp(Math.abs(s)) + (s > 0 ? " deudor" : s < 0 ? " acreedor" : ""); }
+
+/* descripción de cuenta y centro de costo (CC XX-YYY: XX = área, YYY = grupo de cuentas) */
+function ccInfo(cc) {
+  const C = D.centros_costo || {}, m = /^(\d\d)-(\d{3})$/.exec(String(cc || "").trim());
+  if (!m) return null;
+  return {area: C[m[1] + "-000"] || "Área " + m[1], grupo: C[cc] || "Grupo " + m[2]};
+}
+function cuentaHtml(l, corto) {
+  const cc = ccInfo(l.cc), desc = D.plan_cuentas[l.cuenta] || "";
+  return `<div><b style="font-weight:500">${esc(l.cuenta)}</b> ${esc(desc)}</div>` +
+    (l.cc ? `<div class="muted">CC ${esc(l.cc)}${cc ? ` · Área ${esc(cc.area)} · Grupo ${esc(cc.grupo)}` : ""}</div>` : (corto ? "" : '<div class="muted">Sin centro de costo</div>'));
+}
+function chargeRows() {
+  return CHARGES.filter(c => {
+    const r = RES.get(c.id);
+    if (grupoCargo(c, r) !== SUB) return false;
+    if (TAB === "pend" && r.status !== "pend") return false;
+    if (TAB === "ok" && r.status !== "ok") return false;
+    if (TAB === "flag" && !r.flags.length) return false;
+    if (FILT.card && c.card !== FILT.card) return false;
+    if (FILT.fuente && r.fuente !== FILT.fuente) return false;
+    if (FILT.q && !norm(c.desc + " " + (r.detalle || "") + " " + r.lines.map(l => l.cuenta + " " + l.glosa).join(" ")).includes(norm(FILT.q))) return false;
+    return true;
+  });
+}
+function vCargos() {
+  const all = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === SUB).map(c => RES.get(c.id));
+  const n = s => all.filter(s).length;
+  const fuentes = [...new Set(all.map(r => r.fuente))].sort();
+  const rows = chargeRows();
+  const esCart = SUB.startsWith("cart:");
+  let h = (VIEW === "cargos" ? cabecera() : "") + `
+  ${cargaFaltan() ? `<div class="note">Faltan ${cargaFaltan()} fuentes en la carga de datos, así que algunos cargos pueden quedar sin respaldo. <button class="lnk" data-go="carga">Ver qué falta</button></div>` : ""}
+  <div class="tabs">
+   <button data-tab="pend" class="${TAB === "pend" ? "on" : ""}">Pendientes (${n(r => r.status === "pend")})</button>
+   <button data-tab="ok" class="${TAB === "ok" ? "on" : ""}">Resueltos (${n(r => r.status === "ok")})</button>
+   <button data-tab="flag" class="${TAB === "flag" ? "on" : ""}">Con aviso (${n(r => r.flags.length)})</button>
+   <button data-tab="all" class="${TAB === "all" ? "on" : ""}">Todos (${all.length})</button>
+  </div>
+  <div class="toolbar">
+   ${esCart ? "" : `<select id="fCard"><option value="">Todas las tarjetas</option>${D.cards.filter(k => !k.virtual).map(k => `<option value="${k.id}" ${FILT.card === k.id ? "selected" : ""}>${esc(cardLabel(k))}</option>`).join("")}</select>`}
+   <select id="fFuente"><option value="">Todas las fuentes</option>${fuentes.map(f => `<option ${FILT.fuente === f ? "selected" : ""}>${esc(f)}</option>`).join("")}</select>
+   <input id="fQ" placeholder="Buscar comercio, cuenta, glosa" value="${esc(FILT.q)}" style="width:240px">
+   <span class="muted small">${rows.length} cargos · ${clp(rows.reduce((a, c) => a + RES.get(c.id).amt, 0))}</span>
+  </div>
+  <div class="card" style="padding:0;max-height:calc(100vh - 250px);overflow:auto"><table>
+  <tr><th style="width:28px"><input type="checkbox" id="selAll"></th><th>Fecha</th><th>Comercio / concepto</th><th>Tarjeta</th><th class="n">Monto</th><th class="n">CLP</th><th>Fuente</th><th>Cuenta · centro de costo</th><th>Estado</th></tr>`;
+  for (const c of rows) {
+    const r = RES.get(c.id), k = cardById[c.card];
+    const ln = r.lines.slice(0, 3).map(l => cuentaHtml(l, true)).join('<div style="height:4px"></div>') + (r.lines.length > 3 ? `<div class="muted">y ${r.lines.length - 3} líneas más</div>` : "");
+    h += `<tr class="click ${SEL.has(c.id) ? "sel" : ""} " data-open="${c.id}">
+      <td onclick="event.stopPropagation()"><input type="checkbox" data-sel="${c.id}" ${SEL.has(c.id) ? "checked" : ""}></td>
+      <td class="d">${fdate(c.fecha)}</td><td>${esc(c.desc)}${KIND_LABEL[c.kind] !== "Compra" ? ` <span class="tag t-mute">${KIND_LABEL[c.kind]}</span>` : ""}${r.flags.length ? ` <span class="tag t-bad" title="${esc(r.flags.join(" · "))}">aviso</span>` : ""}
+      ${r.detalle ? `<div class="small muted">${esc(r.detalle)}</div>` : ""}${r.nota ? `<div class="small warn">${esc(r.nota)}</div>` : ""}</td>
+      <td class="small">${k.virtual ? `Cartola<br><span class="muted">${esc(k.titular)}</span>` : `${esc(k.titular)}<br><span class="muted">${k.banco === "BCHILE" ? "BChile" : "Scotia"} ${k.tipo === "NACIONAL" ? "Nac" : "Int"}</span>`}</td>
+      <td class="n">${money(c.monto, c.moneda)}</td><td class="n">${clp(r.amt)}</td>
+      <td class="small">${esc(r.fuente)}<br><span class="muted">${esc(r.via)}</span></td><td class="small" style="min-width:240px">${ln}</td>
+      <td>${estadoTag(r)}${r.calce && r.calce.tipo !== "exacto" ? `<div class="small ${r.calce.tipo === "parcial" ? "t-part-tx" : "t-over-tx"}">dif. ${clp(r.calce.dif)}</div>` : ""}</td></tr>`;
+  }
+  return h + `</table></div>`;
+}
+
+// origen de datos + submenús de la vista + título
+function cabecera() {
+  const tcPend = () => { const pm = pagosModel(); return pm.rows.filter(r => r.status === "pend").length + pm.ecSolo.length; };
+  return `${vOrigen()}<div class="subnav">${subsDe(VIEW).map(k => { const np = CHARGES.filter(c => { const r = RES.get(c.id); return grupoCargo(c, r) === k && r.status === "pend"; }).length + (k === "tc" ? tcPend() : 0);
+    return `<button data-sub="${k}" class="${SUB === k ? "on" : ""}">${esc(SUBS[k].t)}${np ? ` <span class="nb">${np}</span>` : ""}</button>`; }).join("")}</div>
+  <h2>${VIEW === "cargos" ? "Cargos" : "Pagos"} · ${esc(SUBS[SUB].t)}</h2><p class="sub">${SUBS[SUB].d}</p>`;
+}
+function vOrigen() {
+  return `<div class="origen"><span class="lbl">Origen de datos</span><button data-go="cargos" class="${VIEW === "cargos" ? "on" : ""}">Cargos</button><button data-go="pagos" class="${VIEW === "pagos" ? "on" : ""}">Pagos</button></div>`;
+}
+function vPagos() {
+  if (SUB !== "tc") return cabecera() + (CHARGES.some(c => c.card === SUB.slice(5)) ? vCargos() : `<p class="empty">No hay cargos de esta cartola en ${esc(D.periodo_label)}. Si debería haberlos, impórtala en Archivos del mes.</p>`);
+  const pm = pagosModel();
+  const nC = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === "tc"), npC = nC.filter(c => RES.get(c.id).status === "pend").length, npP = pm.rows.filter(r => r.status === "pend").length + pm.ecSolo.length;
+  let h = cabecera() + `<div class="seg"><button data-pt="cargos" class="${PT === "cargos" ? "on" : ""}">Cargos de las TC <span class="muted">${nC.length}</span>${npC ? ` <span class="nb">${npC}</span>` : ""}</button><button data-pt="pagos" class="${PT === "pagos" ? "on" : ""}">Pagos de las TC <span class="muted">${pm.rows.length}</span>${npP ? ` <span class="nb">${npP}</span>` : ""}</button></div>`;
+  if (PT === "cargos") return h + vCargos();
+  h += `<p class="sub">Haz clic en un pago de la cartola para conciliarlo con su contrapartida: el pago del estado de cuenta y el Debe en el mayor de la tarjeta. El pago solo salda deuda, así que no se clasifica.</p>
+  <div class="card" style="padding:0"><table><tr><th>Fecha</th><th>Banco</th><th>Cartola</th><th class="n">Monto</th><th>En el EC</th><th>En el mayor</th><th>Estado</th></tr>`;
+  for (const p of pm.rows) h += `<tr class="click" data-openp="${esc(p.id)}"><td class="d">${fdate(p.fecha)}</td><td>${p.banco === "BCHILE" ? "Banco de Chile" : "Scotiabank"}</td><td class="small">${esc(p.desc)}<div class="muted">${esc(p.archivo)}</div></td><td class="n">${clp(p.monto)}</td>
+    <td class="small">${p.ec ? `${esc(cardById[p.ec.card].titular)} · ${fdate(p.ec.fecha)}<div class="muted">${esc(p.ec.desc)}</div>` : '<span class="warn">No aparece</span>'}</td>
+    <td class="small">${p.my ? `${p.my.cta} · comp. ${esc(p.my.comp)} · ${fdate(p.my.fecha)}<div class="muted">${esc(p.my.glosa)}</div>` : '<span class="warn">No registrado</span>'}</td>
+    <td>${pagoTag(p)}${p.tipo === "parcial" || p.tipo === "sobre" ? `<div class="small ${p.tipo === "parcial" ? "t-part-tx" : "t-over-tx"}">dif. ${clp([p.kE, p.kM].find(k => k && k.tipo !== "exacto").dif)}</div>` : ""}</td></tr>`;
+  h += `</table></div>`;
+  h += `<div class="card"><h3>Pagos del EC sin movimiento en cartola (${pm.ecSolo.length})</h3>`;
+  h += pm.ecSolo.length ? `<table><tr><th>Fecha</th><th>Tarjeta</th><th>Detalle</th><th class="n">Monto</th></tr>${pm.ecSolo.map(x => `<tr><td class="d">${fdate(x.fecha)}</td><td>${esc(cardLabel(cardById[x.card]))}</td><td>${esc(x.desc)}</td><td class="n">${money(x.monto, x.moneda)}</td></tr>`).join("")}</table>` : '<p class="empty">Ninguno.</p>';
+  h += `</div><div class="card"><h3>Debe en el mayor del mes sin pago en cartola (${pm.mySolo.length})</h3>`;
+  h += pm.mySolo.length ? `<table><tr><th>Fecha</th><th>Cuenta</th><th>Comprobante</th><th>Glosa</th><th class="n">Debe</th></tr>${pm.mySolo.map(x => `<tr><td class="d">${fdate(x.fecha)}</td><td>${x.cta}</td><td>${esc(x.comp)}</td><td>${esc(x.glosa)}</td><td class="n">${clp(x.debe)}</td></tr>`).join("")}</table>` : '<p class="empty">Ninguno.</p>';
+  const N = window.TC_NEXT;
+  h += `</div><div class="card"><h3>Pagos hechos en ${esc(mesLabel(window.TC_MES_SIG))} (M+1)</h3>`;
+  if (!N) h += `<p class="muted small">Todavía no hay datos de ${esc(mesLabel(window.TC_MES_SIG))}. Cuando existan, aquí se ven los pagos de los EC de ${esc(D.periodo_label)} hechos el mes siguiente.</p>`;
+  else {
+    const ecs = D.cards.filter(k => !k.virtual && k.moneda === "CLP");
+    h += N.pagos.length ? `<table><tr><th>Fecha</th><th>Banco</th><th>Cartola</th><th class="n">Monto</th><th>Paga el EC de ${esc(D.periodo_label)}</th></tr>${N.pagos.map(p => { const k = ecs.find(k => k.banco === p.banco && Math.abs(k.facturado - p.monto) < 1);
+      return `<tr><td class="d">${fdate(p.fecha)}</td><td>${p.banco === "BCHILE" ? "Banco de Chile" : "Scotiabank"}</td><td class="small">${esc(p.desc)}<div class="muted">${esc(p.archivo)}</div></td><td class="n">${clp(p.monto)}</td>
+       <td>${k ? `<span class="tag t-ok">${esc(k.titular)} · ${fdate(k.fecha_ec)}</span>` : '<span class="small muted">No coincide con el facturado de un EC</span>'}</td></tr>`; }).join("")}</table>` : '<p class="muted small">Sin pagos de tarjeta en las cartolas del mes siguiente.</p>';
+  }
+  h += `</div><div class="card"><h3>Lo que queda por pagar según cada EC</h3><table><tr><th>Tarjeta</th><th>Fecha EC</th><th class="n">Facturado anterior</th><th class="n">Pagado en el período</th><th class="n">Facturado por pagar</th><th>Nota</th></tr>`;
+  for (const k of D.cards.filter(k => !k.virtual)) {
+    const nota = k.facturado < 0 ? "Saldo a favor de la empresa" : k.moneda === "USD" ? "Se traspasa a la tarjeta nacional en el próximo EC" : "";
+    h += `<tr><td>${esc(cardLabel(k))}</td><td class="d">${fdate(k.fecha_ec)}</td><td class="n">${money(k.facturado_anterior ?? 0, k.moneda)}</td><td class="n">${money(k.pagado_anterior ?? 0, k.moneda)}</td><td class="n">${money(k.facturado, k.moneda)}</td><td class="small muted">${nota}</td></tr>`;
+  }
+  return h + `</table></div>`;
+}
+
+function vConcil() {
+  const cm = concilModel();
+  let h = `<h2>Conciliación por cuenta</h2><p class="sub">Con el método nuevo, el saldo acreedor de cada cuenta de tarjeta debe ser igual a lo facturado por pagar en los últimos estados de cuenta.</p>
+  <div class="note">El mayor arrastra saldos <b>deudores</b> desde antes de 2026: con el método antiguo los pagos se registraban al Debe y la “RENDICIÓN TDC” al Haber, y nunca quedaba registrada la deuda del EC. Por eso la diferencia de abajo es casi entera saldo histórico. Puedes incluir un ajuste en la exportación, eligiendo la cuenta de contrapartida en <b>Tarjetas y reglas</b>.</div>`;
+  for (const x of cm) {
+    h += `<div class="card"><h3>${x.cta} ${esc(x.nombre)}</h3><table style="max-width:760px">
+    <tr><td>Saldo inicial 2026 (mayor)</td><td class="n">${saldoTxt(x.saldoInicial)}</td></tr>
+    <tr><td>Pagos y otros cargos al Debe en 2026</td><td class="n">${clp(x.pagos)}</td></tr>
+    <tr><td>Rendiciones TDC y otros abonos al Haber en 2026</td><td class="n">${clp(x.rend)}</td></tr>
+    <tr><td>Traspasos de deuda internacional 2026</td><td class="n">${clp(x.otros)}</td></tr>
+    <tr><td><b>Saldo mayor al cierre de ${esc(D.periodo_label)}</b></td><td class="n"><b>${saldoTxt(x.saldo)}</b></td></tr>
+    <tr><td>Asiento propuesto por esta app (Haber, cargos resueltos)</td><td class="n">${clp(-x.asientoHaber)}</td></tr>
+    <tr><td><b>Saldo proyectado</b></td><td class="n"><b>${saldoTxt(x.proyectado)}</b></td></tr>
+    <tr><td>Deuda según EC (${x.cards.map(c => esc(c.titular.split(" ")[0]) + " " + (c.moneda === "USD" ? "Int" : "Nac")).join(", ")})</td><td class="n">${clp(x.deudaEC)} acreedor</td></tr>
+    ${x.pendientes ? `<tr><td class="warn">Cargos aún pendientes (${x.pendientes}) que faltan en el asiento</td><td class="n warn">${clp(x.pendMonto)}</td></tr>` : ""}
+    <tr><td><b>Diferencia por explicar</b></td><td class="n ${Math.abs(x.dif) >= 1 ? "bad" : "ok"}"><b>${clp(x.dif)}</b></td></tr>
+    </table>
+    <p class="small"><label><input type="checkbox" data-ajuste="${x.cta}" ${S.cfg.incluirAjuste[x.cta] ? "checked" : ""}> Incluir en la exportación un ajuste de ${clp(Math.abs(x.dif))} para dejar el saldo igual a la deuda del EC</label>
+    ${S.cfg.incluirAjuste[x.cta] && !S.cfg.ctaAjuste ? ' <span class="bad">Falta definir la cuenta de contrapartida</span>' : ""}</p>
+    <details><summary class="small">Movimientos de ${esc(D.periodo_label)} en el mayor (${x.lineas.length})</summary><table><tr><th>Fecha</th><th>Comp.</th><th>Glosa</th><th class="n">Debe</th><th class="n">Haber</th></tr>
+    ${x.lineas.map(l => `<tr><td class="d">${fdate(l.fecha)}</td><td>${esc(l.comp)}</td><td>${esc(l.glosa)}</td><td class="n">${l.debe ? clp(l.debe) : ""}</td><td class="n">${l.haber ? clp(l.haber) : ""}</td></tr>`).join("")}</table></details></div>`;
+  }
+  return h;
+}
+
+function vExport() {
+  const L = asiento();
+  const td = L.reduce((a, l) => a + Math.round(l.debe), 0), th = L.reduce((a, l) => a + Math.round(l.haber), 0);
+  const pend = [...RES.values()].filter(r => r.status === "pend");
+  let h = `<h2>Exportar</h2><p class="sub">Asiento del EC en formato de importación Softland (mismo layout de 38 columnas que el archivo de cuentas por cobrar) y respaldo en Excel para Mazars.</p>`;
+  if (pend.length) h += `<div class="note">Hay ${pend.length} cargos pendientes por ${clp(pend.reduce((a, r) => a + r.amt, 0))}. Quedan fuera del asiento y el Haber de cada tarjeta incluye solo lo resuelto.</div>`;
+  h += `<div class="kpis"><div class="kpi"><div class="l">Líneas</div><div class="v">${L.length}</div></div><div class="kpi"><div class="l">Total Debe</div><div class="v">${clp(td)}</div></div><div class="kpi"><div class="l">Total Haber</div><div class="v">${clp(th)}</div></div>
+   <div class="kpi"><div class="l">Cuadratura</div><div class="v ${td === th ? "ok" : "bad"}">${td === th ? "Cuadra" : clp(td - th)}</div></div></div>
+   <p class="small"><label><input type="checkbox" id="chkCart" ${S.cfg.incluirCartola ? "checked" : ""}> Incluir los cargos de cartola (Haber a la cuenta del banco). Desmárcalo si ya los registras al contabilizar la cartola.</label></p>
+   <div class="toolbar"><button class="pri" id="btnCsv" ${td !== th ? "disabled" : ""}>Descargar CSV Softland</button><button id="btnXlsx">Descargar respaldo Excel (Mazars)</button>
+   <span class="small muted">El CSV va sin encabezado, separado por comas y en Windows-1252, igual que el de ejemplo.</span></div>
+   <div class="card" style="padding:0;max-height:calc(100vh - 330px);overflow:auto"><table><tr><th>Cuenta</th><th>Descripción</th><th>CC</th><th>Glosa</th><th>Auxiliar</th><th>Doc</th><th class="n">Debe</th><th class="n">Haber</th></tr>`;
+  for (const l of L) h += `<tr><td>${esc(l.cuenta)}</td><td class="small muted">${esc(D.plan_cuentas[l.cuenta] || "")}</td><td>${esc(l.cc)}${ccInfo(l.cc) ? `<div class="small muted">${esc(ccInfo(l.cc).area)} · ${esc(ccInfo(l.cc).grupo)}</div>` : ""}</td><td class="small">${esc(l.glosa)}</td><td>${esc(l.aux || "")}</td><td class="small">${esc((l.tipoDoc || "") + " " + (l.numDoc || ""))}</td><td class="n">${l.debe ? clp(l.debe) : ""}</td><td class="n">${l.haber ? clp(l.haber) : ""}</td></tr>`;
+  return h + `</table></div>`;
+}
+
+function vConfig() {
+  let h = `<h2>Tarjetas y reglas</h2><p class="sub">Parámetros del asiento. Se guardan en este navegador junto con el avance.</p>
+  <div class="card"><h3>Tarjetas</h3><table><tr><th>Tarjeta</th><th>Cuenta</th><th>Auxiliar Softland</th><th>N° documento (EC)</th><th>Tipo de cambio</th></tr>`;
+  for (const k of D.cards.filter(k => !k.virtual)) {
+    const cf = S.cfg.cards[k.id];
+    h += `<tr><td>${esc(cardLabel(k))}</td><td>${k.cuenta}</td><td><input data-cfgcard="${k.id}" data-f="aux" value="${esc(cf.aux)}" placeholder="RUT sin DV" style="width:130px"></td>
+     <td><input data-cfgcard="${k.id}" data-f="numDoc" value="${esc(cf.numDoc)}" style="width:110px"></td>
+     <td>${k.moneda === "USD" ? `<input data-cfgcard="${k.id}" data-f="rate" type="number" step="0.01" value="${cf.rate}" style="width:100px"> <span class="small muted">CLP por US$</span>` : '<span class="muted">—</span>'}</td></tr>`;
+  }
+  h += `</table><p class="small muted">El tipo de cambio parte con el implícito del último traspaso de deuda internacional. Reemplázalo por el dólar observado del día del EC si corresponde.</p></div>
+  <div class="card"><h3>Cuentas y documentos</h3><div class="grid2" style="grid-template-columns:260px 220px">
+   <label>Cuenta comisiones, intereses e impuestos</label><input data-cfg="ctaBanco" value="${esc(S.cfg.ctaBanco)}" list="dlCtas">
+   <label>Centro de costo de esos cargos</label><input data-cfg="ccBanco" value="${esc(S.cfg.ccBanco)}" list="dlCc">
+   <label>Cuenta de proveedores (libro de compra)</label><input data-cfg="ctaProveedores" value="${esc(S.cfg.ctaProveedores)}" list="dlCtas">
+   <label>Tipo doc. Softland para facturas</label><input data-cfg="tipoDocProv" value="${esc(S.cfg.tipoDocProv)}">
+   <label>Fecha del comprobante</label><input data-cfg="fechaComp" type="date" value="${esc(S.cfg.fechaComp)}">
+   <label>Tipo doc. Softland para el EC</label><input data-cfg="tipoDocTC" value="${esc(S.cfg.tipoDocTC)}" placeholder="por definir">
+   <label>Contrapartida del ajuste histórico</label><input data-cfg="ctaAjuste" value="${esc(S.cfg.ctaAjuste)}" list="dlCtas" placeholder="por definir">
+  </div></div>
+  <div class="card"><h3>Alias de comercios para buscar en el libro de compra</h3><p class="small muted">Una línea por alias: lo que aparece en el EC = palabra de la razón social.</p><textarea data-cfg="alias" rows="4" style="width:420px">${esc(S.cfg.alias)}</textarea></div>
+  <div class="card"><h3>Reglas aprendidas por comercio (${Object.keys(S.rules).length})</h3>`;
+  const rk = Object.keys(S.rules).sort();
+  h += rk.length ? `<table><tr><th>Comercio</th><th>Cuenta</th><th>CC</th><th>Glosa</th><th></th></tr>${rk.map(k => `<tr><td>${esc(k)}</td><td>${esc(S.rules[k].cuenta)}</td><td>${esc(S.rules[k].cc)}</td><td>${esc(S.rules[k].glosa || "")}</td><td><button class="lnk" data-delrule="${esc(k)}">Quitar</button></td></tr>`).join("")}</table>` : '<p class="muted small">Aún no hay reglas. Se crean al clasificar un cargo marcando “Recordar para este comercio”. También puedes generarlas desde la clasificación TC de este mes.</p>';
+  h += `<button id="btnLearn">Aprender reglas desde la clasificación TC del mes</button></div>`;
+  return h;
+}
+
+/* ---------- paso 1: carga de datos ---------- */
+// tarjetas que se esperan cada mes: se recuerdan entre meses para avisar cuando falta un EC
+const TKEY = "gastosTCprod:tarjetas";
+function tarjetasEsperadas() {
+  let t = {}; try { t = JSON.parse(localStorage.getItem(TKEY) || "{}"); } catch (e) {}
+  for (const k of D.cards.filter(k => !k.virtual)) {
+    const desde = t[k.id] && t[k.id].desde && t[k.id].desde < D.periodo ? t[k.id].desde : D.periodo;
+    t[k.id] = {titular: k.titular, banco: k.banco, tipo: k.tipo, last4: k.last4, desde};
+  }
+  localStorage.setItem(TKEY, JSON.stringify(t));
+  // en el mes M se espera una tarjeta si ya llegó en M o en un mes anterior
+  return Object.fromEntries(Object.entries(t).filter(([, x]) => !x.desde || x.desde <= D.periodo));
+}
+function cargaModel() {
+  const A = D.archivos || {}, F = D.fuente || {};
+  const orig = f => !F[f] || F[f] === "carpeta" ? "Carpeta del mes" : "Importado " + F[f];
+  const row = (o) => ({imp: null, quitar: null, origen: "Carpeta del mes", ...o, estado: o.estado || (o.n ? "ok" : "falta")});
+  const R = [];
+  // 1. estados de cuenta, uno por tarjeta esperada
+  const esp = tarjetasEsperadas();
+  for (const [id, t] of Object.entries(esp)) {
+    const k = cardById[id];
+    const nTx = k ? D.ec_tx.filter(x => x.card === id).length : 0;
+    let estado = k ? "ok" : "falta", nota = "";
+    if (k && k.cuadra === false) { estado = "rev"; nota = "Los movimientos no cuadran con el facturado del EC"; }
+    else if (k && k.desde && k.hasta && (k.hasta < D.periodo + "-01" || k.desde > lastDay(D.periodo))) { estado = "rev"; nota = "El período del EC (" + fdate(k.desde) + " al " + fdate(k.hasta) + ") no toca " + D.periodo_label; }
+    R.push(row({grupo: "Estados de cuenta TC", fuente: `${t.titular} · ${t.banco === "BCHILE" ? "BChile" : "Scotia"} ${t.tipo === "NACIONAL" ? "Nacional" : "Internacional"} ·${t.last4}`,
+      archivo: k ? k.archivo : "", n: nTx, unidad: "movimientos", estado, nota, origen: k ? orig("tc") : "", imp: "tc", quitarTarjeta: k ? null : id}));
+  }
+  R.push(row({grupo: "Estados de cuenta TC", fuente: "Clasificación TC (Excel del banco)", archivo: A.clasificacion, n: D.clasificacion.length, unidad: "filas", origen: orig("clasificacion"), imp: "clasificacion", quitar: F.clasificacion !== "carpeta" && "clasificacion",
+    estado: !D.clasificacion.length ? "falta" : D.clasificacion.some(r => !r.card) ? "rev" : "ok", nota: D.clasificacion.some(r => !r.card) ? D.clasificacion.filter(r => !r.card).length + " filas sin tarjeta reconocida" : ""}));
+  // 2. cartolas
+  const pagBanco = b => D.pagos.filter(p => p.banco === b);
+  for (const b of ["BCHILE", "SCOTIA"]) { const ps = pagBanco(b);
+    R.push(row({grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · pagos de tarjeta", archivo: ps[0] ? ps[0].archivo : "", n: ps.length, unidad: "pagos de TC",
+      estado: ps.length ? "ok" : "falta", nota: ps.length ? "" : "Sin pagos de tarjeta leídos para este banco"})); }
+  const cc = D.cartola_cargos.length;
+  R.push(row({grupo: "Cartolas bancarias", fuente: "Cargos de cartola (débito y comisiones)", archivo: A.cartola, n: cc, unidad: "cargos", origen: orig("cartola"), imp: "cartola", quitar: F.cartola !== "carpeta" && "cartola"}));
+  // 3. respaldos para conciliar cargos
+  const lib = D.libro_compra.filter(x => !x.mes_anterior).length;
+  R.push(row({grupo: "Respaldos de los cargos", fuente: "Libro de compra", archivo: A.libro, n: lib, unidad: "documentos", origen: orig("libro"), imp: "libro", quitar: F.libro !== "carpeta" && "libro"}));
+  R.push(row({grupo: "Respaldos de los cargos", fuente: "Rendiciones", archivo: A.rendiciones, n: D.rendiciones.length, unidad: "rendiciones", origen: orig("rendiciones"), imp: "rendiciones", quitar: F.rendiciones !== "carpeta" && "rendiciones"}));
+  for (const f of ["CABIFY", "UBER"]) { const n = D.movilidad.filter(m => m.fuente === f).length;
+    R.push(row({grupo: "Respaldos de los cargos", fuente: f === "CABIFY" ? "Viajes Cabify" : "Viajes Uber", archivo: "", n, unidad: "viajes", nota: n ? "" : "No llegó el archivo de " + (f === "CABIFY" ? "Cabify" : "Uber")})); }
+  // 4. contabilidad
+  for (const [cta, m] of Object.entries(D.mayor)) { const n = m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length;
+    R.push(row({grupo: "Contabilidad", fuente: `Mayor ${cta} ${m.nombre}`, archivo: "", n, unidad: "movimientos del mes", estado: m.lineas.length ? (n ? "ok" : "rev") : "falta", nota: m.lineas.length && !n ? "El mayor no trae movimientos de " + D.periodo_label : ""})); }
+  R.push(row({grupo: "Contabilidad", fuente: "Plan de cuentas", archivo: "", n: Object.keys(D.plan_cuentas || {}).length, unidad: "cuentas"}));
+  // 5. mes siguiente (M+1): informativo, no bloquea el cierre de M
+  const N = window.TC_NEXT, gN = "Mes siguiente · " + mesLabel(window.TC_MES_SIG) + " (apoyo para cerrar " + D.periodo_label + ")";
+  const na = (fuente, n, unidad, archivo, nota) => row({grupo: gN, fuente, archivo, n, unidad, estado: n ? "ok" : "na", origen: "Carpeta de " + mesLabel(window.TC_MES_SIG), nota});
+  if (!N) R.push(na("Datos del mes siguiente", 0, "", "", "Aún no hay datos extraídos de " + mesLabel(window.TC_MES_SIG) + ". Se suman solos cuando existan."));
+  else {
+    R.push(na("Estados de cuenta TC", N.cards.length, "EC", (N.archivos && N.archivos.tc || []).join(", "), "EC emitidos el mes siguiente: pueden traer cargos de fines de " + D.periodo_label));
+    R.push(na("Pagos de tarjeta en cartolas", N.pagos.length, "pagos de TC", [...new Set(N.pagos.map(p => p.archivo))].join(", "), "Pagos de los EC de " + D.periodo_label + " hechos el mes siguiente (ver Pagos)"));
+    R.push(na("Libro de compra", N.libro_compra.filter(x => !x.mes_anterior).length, "documentos", N.archivos && N.archivos.libro, "Facturas que llegan tarde de cargos de " + D.periodo_label));
+    R.push(na("Rendiciones", N.rendiciones.length, "rendiciones", N.archivos && N.archivos.rendiciones, ""));
+  }
+  return R;
+}
+function vCarga() {
+  const R = cargaModel();
+  const esSig = r => r.grupo.startsWith("Mes siguiente");
+  const RM = R.filter(r => !esSig(r)), n = e => RM.filter(r => r.estado === e).length, tot = RM.length, listos = n("ok");
+  const pill = r => r.estado === "ok" ? '<span class="tag t-ok">Cargado</span>' : r.estado === "rev" ? '<span class="tag t-pend">Revisar</span>' : r.estado === "na" ? '<span class="tag t-mute">Aún no llega</span>' : '<span class="tag t-bad">Falta</span>';
+  const meses = (() => { const t = new Set([...(window.TC_MESES || []), D.periodo]), h = new Date();
+    for (let i = 0; i < 13; i++) { const d = new Date(h.getFullYear(), h.getMonth() - i, 1); t.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`); }
+    return [...t].sort(); })();
+  const DESC = {
+    "Estados de cuenta TC": "Un estado de cuenta por tarjeta y la clasificación que envía el banco.",
+    "Cartolas bancarias": "Pagos de tarjeta en las cuentas corrientes y cargos directos de la cartola.",
+    "Respaldos de los cargos": "Documentos con que se concilia cada cargo.",
+    "Contabilidad": "Mayor de las cuentas de tarjeta y plan de cuentas.",
+  };
+  let h = `<div class="page-h"><div><h2>Archivos del mes</h2><p class="sub">Primer paso del cierre: revisa qué llegó y qué falta antes de conciliar. Lo que importes aquí reemplaza al archivo de la carpeta ${esc(D.carpeta)} y queda guardado en este navegador.</p></div>
+   <div class="mes-sel"><label for="selMes">Mes a procesar</label><select id="selMes">${meses.map(m => `<option value="${m}" ${m === D.periodo ? "selected" : ""}>${esc(mesLabel(m))}</option>`).join("")}</select>
+    <div class="small muted">${window.TC_NEXT ? "Con apoyo de " + esc(mesLabel(window.TC_MES_SIG)) + " (M+1)" : "Sin datos de " + esc(mesLabel(window.TC_MES_SIG)) + " (M+1) aún"}</div></div></div>
+  <div class="kpis">
+   <div class="kpi"><div class="l">Fuentes listas</div><div class="v">${listos} <span class="of">de ${tot}</span></div><div class="bar"><i style="width:${Math.round(100 * listos / tot)}%"></i></div></div>
+   <div class="kpi"><div class="l">Faltan</div><div class="v ${n("falta") ? "bad" : "ok"}">${n("falta")}</div><div class="s">${n("falta") ? "impórtalas o pídelas antes de conciliar" : "llegó todo lo esperado"}</div></div>
+   <div class="kpi"><div class="l">Por revisar</div><div class="v ${n("rev") ? "warn" : "ok"}">${n("rev")}</div><div class="s">${n("rev") ? "cargadas, pero con algo raro" : "sin observaciones"}</div></div>
+   <div class="kpi kpi-next"><div class="l">Siguiente paso</div><div class="v sm">${n("falta") ? "Completar la carga" : "Conciliar cargos y pagos"}</div><div class="s"><button class="pri sm" data-go="cargos">Ir a Cargos</button> <button class="sm" data-go="pagos">Ir a Pagos</button></div></div>
+  </div>
+  ${IMPLOG ? `<div class="note implog">${esc(IMPLOG)}</div>` : ""}`;
+  const grupos = [...new Set(R.map(r => r.grupo))];
+  for (const g of grupos) {
+    const rows = R.filter(r => r.grupo === g), sig = esSig(rows[0]);
+    const ok = rows.filter(r => r.estado === "ok").length, fal = rows.filter(r => r.estado === "falta").length, rev = rows.filter(r => r.estado === "rev").length;
+    const resumen = sig ? `<span class="tag t-mute">${ok} de ${rows.length} disponibles</span>`
+      : `${fal ? `<span class="tag t-bad">${fal} falta${fal > 1 ? "n" : ""}</span>` : ""}${rev ? `<span class="tag t-pend">${rev} por revisar</span>` : ""}${!fal && !rev ? '<span class="tag t-ok">Completo</span>' : ""}<span class="cnt-txt">${ok} de ${rows.length} cargados</span>`;
+    const extra = g === "Cartolas bancarias" ? `<div class="hdr-ctl"><label for="impBanco">Banco al importar cargos</label><select id="impBanco">${Object.entries(IMPORTADORES.BANCOS).map(([k, b]) => `<option value="${k}">${esc(b.nombre)}</option>`).join("")}</select></div>` : "";
+    h += `<section class="card grp ${sig ? "grp-sig" : ""}"><div class="card-h"><div><h3>${esc(sig ? "Mes siguiente · " + mesLabel(window.TC_MES_SIG) : g)}</h3>
+      <div class="hint">${esc(sig ? "Solo apoyo para cerrar " + D.periodo_label + ": EC emitidos, pagos y facturas que llegan el mes siguiente. No bloquea el cierre." : DESC[g] || "")}</div></div>
+      <div class="hdr-r">${extra}<div class="resumen-g">${resumen}</div></div></div>
+     <table class="tcarga"><colgroup><col style="width:34%"><col style="width:30%"><col style="width:13%"><col style="width:10%"><col style="width:13%"></colgroup>
+     <tr><th>Fuente</th><th>Archivo</th><th class="n">Registros</th><th>Estado</th><th></th></tr>`;
+    for (const r of rows) {
+      h += `<tr class="st-${r.estado}"><td><b class="fu">${esc(r.fuente)}</b>${r.nota ? `<div class="small ${r.estado === "ok" || r.estado === "na" ? "muted" : "warn"}">${esc(r.nota)}</div>` : ""}</td>
+       <td class="small">${r.archivo ? `<div class="file">${esc(r.archivo)}</div><div class="muted">${esc(r.origen)}</div>` : `<span class="muted">${r.estado === "falta" || r.estado === "na" ? "Sin archivo" : esc(r.origen)}</span>`}</td>
+       <td class="n">${r.n ? `<b class="num">${r.n.toLocaleString("es-CL")}</b><div class="small muted">${r.unidad}</div>` : '<span class="muted">—</span>'}</td>
+       <td>${pill(r)}</td>
+       <td class="n">${r.imp ? `<button class="sm ${r.estado === "falta" ? "pri" : ""}" data-imp="${r.imp}">${r.estado === "falta" ? "Importar…" : "Reemplazar…"}</button>` : `<span class="small muted">${sig ? "" : "desde la carpeta"}</span>`}
+        ${r.quitar ? `<div><button class="lnk" data-quitar="${r.quitar}">volver a la carpeta</button></div>` : ""}
+        ${r.quitarTarjeta ? `<div><button class="lnk" data-notarj="${r.quitarTarjeta}">no se espera este mes</button></div>` : ""}</td></tr>`;
+    }
+    h += `</table></section>`;
+  }
+  return h + `<input type="file" id="impFile" hidden>`;
+}
+function mesLabel(m) { if (!m) return ""; const [y, mm] = m.split("-").map(Number); return ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"][mm - 1] + " " + y; }
+function cargaFaltan() { return cargaModel().filter(r => r.estado === "falta").length; }
+
+/* ---------- importadores ---------- */
+let IMPLOG = "";
+function bindImport() {
+  const inp = $("#impFile"); if (!inp) return;
+  const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls"};
+  document.querySelectorAll("[data-imp]").forEach(b => b.onclick = () => {
+    const f = b.dataset.imp; inp.accept = ACCEPT[f]; inp.multiple = f === "tc"; inp.value = "";
+    inp.onchange = () => runImport(f, [...inp.files], f === "cartola" ? $("#impBanco").value : null);
+    inp.click();
+  });
+  document.querySelectorAll("[data-quitar]").forEach(b => b.onclick = () => { IMPORTADORES.quitar(b.dataset.quitar); sessionStorage.setItem("gastosTCprod:implog", "Se volvió a los datos de la carpeta."); location.reload(); });
+}
+async function runImport(f, files, banco) {
+  if (!files.length) return;
+  IMPLOG = "Leyendo " + files.map(x => x.name).join(", ") + "…"; render();
+  try {
+    const r = f === "tc" ? await IMPORTADORES.tc(files) : f === "cartola" ? await IMPORTADORES.cartola(files[0], banco) : await IMPORTADORES[f](files[0]);
+    sessionStorage.setItem("gastosTCprod:implog", "Importado: " + r.ok.join("; ") + (r.errs.length ? "\nNo se pudo leer: " + r.errs.join("\n") : ""));
+    location.reload();
+  } catch (e) { IMPLOG = "Error: " + e.message; render(); }
+}
+
+/* ---------- panel lateral de un cargo ---------- */
+function openDrawer(id) {
+  OPEN = id;
+  const c = CHARGES.find(x => x.id === id); if (!c) return closeDrawer();
+  const r = RES.get(id), k = cardById[c.card], cl = CLAS.get(id), o = S.over[id];
+  const l0 = r.lines[0] || {};
+  const dt0 = r.fuente === "Rendición" ? "rend" : /Cabify|Uber/.test(r.fuente) ? "mov" : "libro";
+  const libroC = D.libro_compra.map((d, i) => ({...d, i})).sort((a, b) => Math.abs(a.total - r.amt) - Math.abs(b.total - r.amt)).slice(0, 10);
+  const rendC = D.rendiciones.filter(x => x.monto).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
+  const movC = D.movilidad.map((m, i) => ({...m, i})).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
+  let h = `<button class="right" id="dClose">Cerrar</button><h3>Detalle cargo ${estadoTag(r)}</h3>
+  <div class="resumen"><div><div class="de">${esc(c.desc)}</div><div class="meta">Tarjeta: ${esc(cardLabel(k))}</div><div class="meta">Fecha: ${fdate(c.fecha)} · ref ${esc(c.ref || "—")}</div>
+   <div class="meta muted">${esc(r.fuente)}${r.via ? " · " + esc(r.via) : ""}</div></div>
+   <div class="amt">${money(c.monto, c.moneda)} <small>${c.moneda}</small>${c.moneda === "USD" ? `<div class="small muted">= ${clp(r.amt)}</div>` : ""}</div></div>
+  ${r.calce ? `<div class="calce-t">Calce con la contrapartida</div>${calceHtml(r.calce, "Monto del cargo", "Contrapartida", r.contraTxt)}` : ""}
+  ${r.detalle ? `<div class="small" style="margin-top:4px">${esc(r.detalle)}</div>` : ""}${r.nota ? `<div class="flag">${esc(r.nota)}</div>` : ""}
+  ${r.flags.map(f => `<div class="flag">⚠ ${esc(f)}</div>`).join("")}
+  ${cl ? `<div class="small muted" style="margin-top:6px">Clasificación TC: ${esc([cl.bu, cl.glosa, cl.cuenta, cl.cc].filter(Boolean).join(" · "))}</div>` : ""}
+  ${r.lines.length ? `<div class="sec"><b>Asiento de este cargo</b><table class="small"><tr><th>Cuenta · centro de costo</th><th>Glosa</th><th class="n">Debe</th></tr>${r.lines.map(l => `<tr><td>${cuentaHtml(l)}</td><td>${esc(l.glosa)}${l.aux ? `<div class="muted">aux ${esc(l.aux)} · doc ${esc(l.numDoc)}</div>` : ""}</td><td class="n">${clp(l.monto)}</td></tr>`).join("")}
+   <tr><td colspan="2" class="muted">Haber ${esc(k.cuenta)} ${esc(D.plan_cuentas[k.cuenta] || "")} · ${esc(k.titular)}</td><td class="n">${clp(r.amt)}</td></tr></table></div>` : ""}
+  <div class="sec"><b>Clasificar</b>
+   <div class="grid3"><label>Cuenta</label><input id="dCta" list="dlCtas" value="${esc(o && o.modo === "clasificar" ? o.cuenta : l0.cuenta && isCuenta(l0.cuenta) && l0.cuenta !== S.cfg.ctaProveedores ? l0.cuenta : "")}"><div class="desc" id="dCtaDesc"></div>
+   <label>Centro de costo</label><input id="dCc" list="dlCc" value="${esc(o && o.modo === "clasificar" ? o.cc : l0.cc || "")}"><div class="desc" id="dCcDesc"></div>
+   <label>Glosa</label><input id="dGl" style="grid-column:2 / 4" value="${esc(o && o.modo === "clasificar" ? o.glosa : (cl && cl.glosa && !/^VER |^CLASIFICADO|^RENDICI/i.test(cl.glosa) ? cl.glosa : c.desc))}"></div>
+   <label class="small"><input type="checkbox" id="dRule"> Recordar para este comercio (“${esc(merchantKey(c.desc))}”)</label>
+   <div style="margin-top:8px"><button class="pri" id="dSaveCls">Guardar clasificación</button> ${o ? '<button id="dReset">Volver a automático</button>' : ""}</div></div>
+  <div class="sec"><b>Vincular con documentos</b> <span class="small muted">ordenados por cercanía al monto ${clp(r.amt)}</span>
+   <div class="tabs" style="margin-top:6px"><button data-dt="libro" class="${dt0 === "libro" ? "on" : ""}">Libro de compra</button><button data-dt="rend" class="${dt0 === "rend" ? "on" : ""}">Rendiciones</button><button data-dt="mov" class="${dt0 === "mov" ? "on" : ""}">Cabify / Uber</button></div>
+   <div data-dpane="libro" ${dt0 === "libro" ? "" : "hidden"}><table class="small">${libroC.map(d => `<tr><td><input type="checkbox" data-lib="${d.i}"></td><td>${esc(d.razon)}<div class="muted">F${esc(d.folio)} · ${fdate(d.fecha)} · ${esc(d.cuenta || "")} ${esc(d.cc || "")}${d.mes_anterior ? " · mes anterior" : ""}</div></td><td class="n">${clp(d.total)}</td><td class="dt">${difTag(r.amt, d.total)}</td></tr>`).join("")}</table>
+    <div id="libSum"></div><button id="dLinkLib">Vincular facturas marcadas</button></div>
+   <div data-dpane="rend" ${dt0 === "rend" ? "" : "hidden"}><table class="small">${rendC.map(x => `<tr><td><input type="radio" name="rnd" value="${x.id}"></td><td>ID ${x.id} · ${esc(x.persona)}<div class="muted">${esc(x.desc)} · ${fdate(x.fecha)} · ${esc(x.medio || "")}</div></td><td class="n">${clp(x.monto)} ${x.divisa && x.divisa !== "CLP" ? esc(x.divisa) : ""}</td><td class="dt">${difTag(r.amt, rendCLP(x))}</td></tr>`).join("")}</table><div id="rendSum"></div><button id="dLinkRend">Vincular rendición</button></div>
+   <div data-dpane="mov" ${dt0 === "mov" ? "" : "hidden"}><table class="small">${movC.map(m => `<tr><td><input type="checkbox" data-mov="${m.i}"></td><td>${esc(m.fuente)} · ${esc(m.persona)}<div class="muted">${esc(m.code)} · CC ${esc(m.cc || "—")}</div></td><td class="n">${money(m.monto, m.moneda === "CLP" ? "CLP" : "USD")} ${m.moneda !== "CLP" ? esc(m.moneda) : ""}</td><td class="dt">${difTag(r.amt, movCLP([m]))}</td></tr>`).join("")}</table><div id="movSum"></div><button id="dLinkMov">Vincular viajes marcados</button></div>
+  </div>`;
+  const dr = $("#drawer"); dr.innerHTML = h; dr.classList.add("open"); $("#veil").classList.add("on");
+  $("#dClose").onclick = () => { OPEN = null; closeDrawer(); };
+  dr.querySelectorAll("[data-dt]").forEach(b => b.onclick = () => { dr.querySelectorAll("[data-dt]").forEach(x => x.classList.toggle("on", x === b)); dr.querySelectorAll("[data-dpane]").forEach(p => p.hidden = p.dataset.dpane !== b.dataset.dt); });
+  // comparación en vivo: monto del cargo frente a lo marcado como contrapartida
+  const vacio = t => `<div class="calce-vacio">${t}</div>`;
+  const libSum = () => { const ds = [...dr.querySelectorAll("[data-lib]:checked")].map(e => D.libro_compra[+e.dataset.lib]);
+    if (!ds.length) return $("#libSum").innerHTML = vacio("Marca una o más facturas para comparar montos con el cargo.");
+    const k = calce(r.amt, ds.reduce((a, d) => a + d.total, 0));
+    $("#libSum").innerHTML = calceHtml(k, "Monto del cargo", "Facturas marcadas", ds.length + (ds.length > 1 ? " facturas" : " factura"))
+      + (k.tipo === "sobre" ? '<div class="small muted" style="margin:-4px 0 10px">El sobrecargo se registra como propina en la cuenta de la factura.</div>'
+       : k.tipo === "parcial" ? '<div class="small muted" style="margin:-4px 0 10px">A proveedores se rebaja solo el monto del cargo; el saldo de las facturas queda por pagar.</div>' : ""); };
+  const rendSum = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return $("#rendSum").innerHTML = vacio("Elige una rendición para comparar montos con el cargo.");
+    const x = D.rendiciones.find(y => String(y.id) === e.value), k = calce(r.amt, rendCLP(x));
+    $("#rendSum").innerHTML = k ? calceHtml(k, "Monto del cargo", "Rendición", "ID " + x.id) : vacio("La rendición está en otra moneda: no se puede comparar en pesos."); };
+  const movSum = () => { const ms = [...dr.querySelectorAll("[data-mov]:checked")].map(e => D.movilidad[+e.dataset.mov]);
+    if (!ms.length) return $("#movSum").innerHTML = vacio("Marca uno o más viajes para comparar montos con el cargo.");
+    const k = calce(r.amt, movCLP(ms));
+    $("#movSum").innerHTML = k ? calceHtml(k, "Monto del cargo", "Viajes marcados", ms.length + (ms.length > 1 ? " viajes" : " viaje")) : vacio("Hay viajes en otra moneda: no se puede comparar en pesos."); };
+  dr.querySelectorAll("[data-lib]").forEach(e => e.onchange = libSum);
+  dr.querySelectorAll("[name=rnd]").forEach(e => e.onchange = rendSum);
+  dr.querySelectorAll("[data-mov]").forEach(e => e.onchange = movSum);
+  libSum(); rendSum(); movSum();
+  // descripción a la derecha de cuenta y centro de costo, se actualiza al elegir o escribir
+  const descCta = () => { const v = $("#dCta").value.trim(), d = D.plan_cuentas[v], e = $("#dCtaDesc");
+    e.className = "desc" + (v && !d ? " bad" : ""); e.innerHTML = !v ? "" : d ? `<b>${esc(d)}</b>` : "Cuenta no está en el plan de cuentas"; };
+  const descCc = () => { const v = $("#dCc").value.trim(), i = ccInfo(v), e = $("#dCcDesc"), ok = i && (D.centros_costo || {})[v];
+    e.className = "desc" + (v && !ok ? " bad" : ""); e.innerHTML = !v ? "" : ok ? `Área <b>${esc(i.area)}</b><br>Grupo <b>${esc(i.grupo)}</b>` : "Centro de costo no reconocido (formato XX-YYY)"; };
+  $("#dCta").oninput = descCta; $("#dCc").oninput = descCc; descCta(); descCc();
+  $("#dSaveCls").onclick = () => {
+    const cuenta = $("#dCta").value.trim(), cc = $("#dCc").value.trim(), glosa = $("#dGl").value.trim();
+    if (!isCuenta(cuenta)) return alert("Ingresa una cuenta con formato 5-1-01-38");
+    S.over[id] = {modo: "clasificar", cuenta, cc, glosa};
+    if ($("#dRule").checked) S.rules[merchantKey(c.desc)] = {cuenta, cc, glosa};
+    save(); nextPending(id);
+  };
+  if ($("#dReset")) $("#dReset").onclick = () => { delete S.over[id]; save(); render(); };
+  $("#dLinkLib").onclick = () => { const docs = [...dr.querySelectorAll("[data-lib]:checked")].map(e => +e.dataset.lib); if (!docs.length) return; S.over[id] = {modo: "libro", docs, glosa: c.desc}; save(); nextPending(id); };
+  $("#dLinkRend").onclick = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return; S.over[id] = {modo: "rendicion", id: e.value}; save(); nextPending(id); };
+  $("#dLinkMov").onclick = () => { const idx = [...dr.querySelectorAll("[data-mov]:checked")].map(e => +e.dataset.mov); if (!idx.length) return; S.over[id] = {modo: "movilidad", idx}; save(); nextPending(id); };
+}
+function nextPending(id) {
+  recompute();
+  if (TAB === "pend") { const rows = chargeRows(); OPEN = rows.length ? rows[0].id : null; }
+  render();
+}
+function closeDrawer() { $("#drawer").classList.remove("open"); $("#veil").classList.remove("on"); }
+
+/* ---------- panel lateral de un pago: conciliar con su contrapartida ---------- */
+function pagoTag(p) { return p.tipo === "pend" ? ESTADO.pend : p.tipo === "exacto" ? '<span class="tag t-ok">Conciliado</span>' : ESTADO[p.tipo]; }
+function openPago(id) {
+  OPENP = id;
+  const pm = pagosModel(), p = pm.rows.find(x => String(x.id) === String(id)); if (!p) { OPENP = null; return closeDrawer(); }
+  const bancoTxt = p.banco === "BCHILE" ? "Banco de Chile" : "Scotiabank";
+  const near = (a, b) => Math.abs(a - p.monto) - Math.abs(b - p.monto) || 0;
+  const takenE = new Set(pm.rows.filter(r => r.id !== p.id && r.ec).map(r => r.ec.id));
+  const takenM = new Set(pm.rows.filter(r => r.id !== p.id && r.my).map(r => r.my.key));
+  const ecC = pm.ecPagos.filter(x => !takenE.has(x.id)).sort((a, b) => near(a.monto, b.monto) || daysBetween(a.fecha, p.fecha) - daysBetween(b.fecha, p.fecha)).slice(0, 12);
+  const myC = pm.mayorPagos.filter(x => !takenM.has(x.key)).sort((a, b) => near(a.debe, b.debe) || daysBetween(a.fecha, p.fecha) - daysBetween(b.fecha, p.fecha)).slice(0, 12);
+  const dif = v => difTag(p.monto, v);
+  let h = `<button class="right" id="dClose">Cerrar</button><h3>Detalle pago ${pagoTag(p)} ${p.manual ? '<span class="tag t-mute">manual</span>' : ""}</h3>
+  <div class="resumen"><div><div class="de">${esc(p.desc)}</div><div class="meta">Cartola: ${bancoTxt} · ${esc(p.archivo || "")}</div><div class="meta">Pagado el: ${fdate(p.fecha)}</div></div>
+   <div class="amt">${clp(p.monto)} <small>CLP</small></div></div>
+  <div class="sec"><b>Contrapartida en el estado de cuenta</b> <span class="small muted">ordenado por cercanía al monto</span>
+   <table class="cands"><tr><th></th><th>Tarjeta</th><th>Fecha</th><th>Detalle</th><th class="n">Monto</th><th></th></tr>
+   ${ecC.map(x => `<tr><td><input type="radio" name="pEc" value="${esc(x.id)}" ${p.ec && p.ec.id === x.id ? "checked" : ""}></td><td>${esc(cardLabel(cardById[x.card]))}</td><td class="d">${fdate(x.fecha)}</td><td>${esc(x.desc)}</td><td class="n">${money(x.monto, x.moneda)}</td><td class="dt">${dif(x.monto)}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">No hay pagos del EC disponibles.</td></tr>'}</table><div id="pEcSum"></div></div>
+  <div class="sec"><b>Contrapartida en el mayor</b> <span class="small muted">Debe del mes en las cuentas de tarjeta</span>
+   <table class="cands"><tr><th></th><th>Cuenta</th><th>Fecha</th><th>Comprobante · glosa</th><th class="n">Debe</th><th></th></tr>
+   ${myC.map(x => `<tr><td><input type="radio" name="pMy" value="${esc(x.key)}" ${p.my && p.my.key === x.key ? "checked" : ""}></td><td>${esc(x.cta)}</td><td class="d">${fdate(x.fecha)}</td><td>comp. ${esc(x.comp)}<div class="muted">${esc(x.glosa)}</div></td><td class="n">${clp(x.debe)}</td><td class="dt">${dif(x.debe)}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">No hay movimientos al Debe disponibles.</td></tr>'}</table><div id="pMySum"></div></div>
+  <div class="sec"><button class="pri" id="pOk">Conciliar</button> ${p.manual ? '<button id="pReset">Volver a automático</button>' : ""}
+   <div class="small muted" style="margin-top:6px">El pago no genera asiento de gasto. Solo queda conciliado.</div></div>`;
+  const dr = $("#drawer"); dr.innerHTML = h; dr.classList.add("open"); $("#veil").classList.add("on");
+  $("#dClose").onclick = () => { OPENP = null; closeDrawer(); };
+  const pSum = () => {
+    const e = dr.querySelector("[name=pEc]:checked"), m = dr.querySelector("[name=pMy]:checked");
+    const xe = e && ecC.find(x => String(x.id) === e.value), xm = m && myC.find(x => x.key === m.value);
+    $("#pEcSum").innerHTML = xe ? calceHtml(calce(p.monto, xe.monto), "Pago en cartola", "Pago en el EC", fdate(xe.fecha)) : '<div class="calce-vacio">Elige el pago del estado de cuenta para comparar montos.</div>';
+    $("#pMySum").innerHTML = xm ? calceHtml(calce(p.monto, xm.debe), "Pago en cartola", "Debe en el mayor", "comp. " + xm.comp) : '<div class="calce-vacio">Elige el Debe del mayor para comparar montos.</div>';
+  };
+  dr.querySelectorAll(".cands tr").forEach(tr => tr.onclick = e => { const r = tr.querySelector("input"); if (r && e.target !== r) r.checked = true; pSum(); });
+  pSum();
+  $("#pOk").onclick = () => {
+    const e = dr.querySelector("[name=pEc]:checked"), m = dr.querySelector("[name=pMy]:checked");
+    if (!e && !m) return alert("Marca la contrapartida del EC, la del mayor, o ambas");
+    S.pagos[p.id] = {ec: e ? e.value : undefined, my: m ? m.value : undefined}; save();
+    const sig = pagosModel().rows.find(r => r.status !== "ok" && r.id !== p.id);
+    OPENP = sig ? sig.id : null; render();
+  };
+  if ($("#pReset")) $("#pReset").onclick = () => { delete S.pagos[p.id]; save(); render(); };
+}
+
+/* ---------- eventos ---------- */
+function bind() {
+  const m = $("#main");
+  m.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => { PT = b.dataset.pt; OPEN = OPENP = null; SEL.clear(); render(); });
+  m.querySelectorAll(".subnav [data-sub]").forEach(b => b.onclick = () => { SUB = b.dataset.sub; FILT.fuente = ""; OPEN = null; SEL.clear(); render(); });
+  m.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { TAB = b.dataset.tab; SEL.clear(); render(); });
+  m.querySelectorAll("[data-open]").forEach(tr => tr.onclick = () => { OPENP = null; OPEN = tr.dataset.open; openDrawer(OPEN); });
+  m.querySelectorAll("[data-go]").forEach(tr => tr.onclick = () => { VIEW = tr.dataset.go; OPEN = OPENP = null; SEL.clear(); render(); });
+  m.querySelectorAll("[data-openp]").forEach(tr => tr.onclick = () => { OPEN = null; OPENP = tr.dataset.openp; openPago(OPENP); });
+  m.querySelectorAll("[data-go-card]").forEach(tr => tr.onclick = () => { const id = tr.dataset.goCard; VIEW = "pagos"; TAB = "all"; if (cardById[id].virtual) SUB = "cart:" + id; else { SUB = "tc"; PT = "cargos"; FILT.card = id; } render(); });
+  if ($("#fCard")) $("#fCard").onchange = e => { FILT.card = e.target.value; render(); };
+  if ($("#fFuente")) $("#fFuente").onchange = e => { FILT.fuente = e.target.value; render(); };
+  if ($("#fQ")) $("#fQ").oninput = debounce(e => { FILT.q = e.target.value; render(); $("#fQ").focus(); const v = $("#fQ").value; $("#fQ").setSelectionRange(v.length, v.length); }, 250);
+  m.querySelectorAll("[data-sel]").forEach(cb => cb.onchange = () => { cb.checked ? SEL.add(cb.dataset.sel) : SEL.delete(cb.dataset.sel); cb.closest("tr").classList.toggle("sel", cb.checked); bulkBar(); });
+  if ($("#selAll")) $("#selAll").onchange = e => { chargeRows().forEach(c => e.target.checked ? SEL.add(c.id) : SEL.delete(c.id)); render(); };
+  m.querySelectorAll("[data-ajuste]").forEach(cb => cb.onchange = () => { S.cfg.incluirAjuste[cb.dataset.ajuste] = cb.checked; save(); render(); });
+  m.querySelectorAll("[data-cfg]").forEach(i => i.onchange = () => { S.cfg[i.dataset.cfg] = i.value; save(); render(); });
+  m.querySelectorAll("[data-cfgcard]").forEach(i => i.onchange = () => { const v = i.dataset.f === "rate" ? parseFloat(i.value) || 0 : i.value.trim(); S.cfg.cards[i.dataset.cfgcard][i.dataset.f] = v; save(); render(); });
+  if ($("#selMes")) $("#selMes").onchange = e => { localStorage.setItem("gastosTCprod:mes", e.target.value); location.search = "?mes=" + e.target.value; };
+  m.querySelectorAll("[data-notarj]").forEach(b => b.onclick = () => { const t = JSON.parse(localStorage.getItem(TKEY) || "{}"); delete t[b.dataset.notarj]; localStorage.setItem(TKEY, JSON.stringify(t)); render(); });
+  m.querySelectorAll("[data-delrule]").forEach(b => b.onclick = () => { delete S.rules[b.dataset.delrule]; save(); render(); });
+  if ($("#btnLearn")) $("#btnLearn").onclick = () => {
+    let n = 0;
+    for (const [cid, r] of CLAS) if (clasKind(r) === "CUENTA") { const c = CHARGES.find(x => x.id === cid); const k = merchantKey(c.desc); if (!S.rules[k]) { S.rules[k] = {cuenta: r.cuenta, cc: r.cc || "", glosa: r.glosa || ""}; n++; } }
+    save(); render(); alert(n + " reglas nuevas. Se usarán el próximo mes en los cargos que no traigan clasificación.");
+  };
+  if ($("#btnCsv")) $("#btnCsv").onclick = () => download(`Softland_EC_TC_${D.periodo}.csv`, cp1252(asiento().map(softlandRow).join("\r\n") + "\r\n"), "text/csv");
+  if ($("#btnXlsx")) $("#btnXlsx").onclick = exportXlsx;
+  if ($("#chkCart")) $("#chkCart").onchange = e => { S.cfg.incluirCartola = e.target.checked; save(); render(); };
+  bindImport();
+  bulkBar();
+}
+function debounce(f, ms) { let t; return e => { clearTimeout(t); t = setTimeout(() => f(e), ms); }; }
+function bulkBar() {
+  const b = $("#bulk");
+  if (VIEW !== "cargos" || !SEL.size) { b.classList.remove("on"); return; }
+  b.innerHTML = `<span>${SEL.size} seleccionados</span><input id="bCta" list="dlCtas" placeholder="Cuenta"><input id="bCc" list="dlCc" placeholder="CC"><input id="bGl" placeholder="Glosa (opcional)" style="width:180px"><button class="pri" id="bOk">Clasificar</button><button id="bX">Cancelar</button>`;
+  b.classList.add("on");
+  $("#bOk").onclick = () => { const cuenta = $("#bCta").value.trim(), cc = $("#bCc").value.trim(), g = $("#bGl").value.trim(); if (!isCuenta(cuenta)) return alert("Cuenta inválida");
+    for (const id of SEL) { const c = CHARGES.find(x => x.id === id); S.over[id] = {modo: "clasificar", cuenta, cc, glosa: g || c.desc}; } SEL.clear(); save(); render(); };
+  $("#bX").onclick = () => { SEL.clear(); render(); };
+}
+function exportXlsx() {
+  if (!window.XLSX) return alert("No se pudo cargar la librería de Excel (requiere internet). Usa el CSV mientras tanto.");
+  const wb = XLSX.utils.book_new();
+  const add = (name, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name);
+  add("Resumen tarjetas", D.cards.map(k => ({Tarjeta: cardLabel(k), Cuenta: k.cuenta, "Archivo EC": k.archivo, "Fecha EC": k.fecha_ec, Desde: k.desde, Hasta: k.hasta, Moneda: k.moneda,
+    "Facturado anterior": k.facturado_anterior, "Pagado período": k.pagado_anterior, "Facturado por pagar": k.facturado, "Tipo de cambio": k.moneda === "USD" ? S.cfg.cards[k.id].rate : 1})));
+  add("Detalle cargos", CHARGES.flatMap(c => { const r = RES.get(c.id), k = cardById[c.card];
+    const base = {Tarjeta: cardLabel(k), "Fecha EC": k.fecha_ec, Fecha: c.fecha, Referencia: c.ref, Descripción: c.desc, Tipo: KIND_LABEL[c.kind], Moneda: c.moneda, Monto: c.monto, "Monto CLP": r.amt,
+      Estado: r.status !== "ok" ? "Pendiente" : !r.calce || r.calce.tipo === "exacto" ? "Resuelto" : r.calce.tipo === "parcial" ? "Parcialmente resuelto" : "Resuelto sobrecargo", "Monto contrapartida": r.calce ? r.calce.contra : "", "Diferencia": r.calce ? r.calce.dif : "", Fuente: r.fuente, "Resuelto por": r.via, Respaldo: r.detalle || "", Nota: r.nota || "", Avisos: r.flags.join(" | ")};
+    return r.lines.length ? r.lines.map(l => ({...base, Cuenta: l.cuenta, "Nombre cuenta": D.plan_cuentas[l.cuenta] || "", CC: l.cc, Glosa: l.glosa, Auxiliar: l.aux || "", Documento: l.numDoc || "", "Monto línea": l.monto})) : [base]; }));
+  const pm = pagosModel();
+  add("Pagos", pm.rows.map(p => ({Fecha: p.fecha, Banco: p.banco, Cartola: p.desc, Monto: p.monto, "EC titular": p.ec ? cardById[p.ec.card].titular : "", "EC fecha": p.ec ? p.ec.fecha : "", "Mayor comprobante": p.my ? p.my.comp : "", "Mayor fecha": p.my ? p.my.fecha : "", Estado: {pend: "Revisar", exacto: "Conciliado", parcial: "Parcialmente resuelto", sobre: "Resuelto sobrecargo"}[p.tipo], "Dif. EC": p.kE ? p.kE.dif : "", "Dif. mayor": p.kM ? p.kM.dif : ""})));
+  add("Conciliación", concilModel().map(x => ({Cuenta: x.cta + " " + x.nombre, "Saldo inicial 2026 (+deudor)": x.saldoInicial, "Pagos 2026": x.pagos, "Rendiciones 2026": x.rend, "Otros 2026": x.otros, "Saldo mayor": x.saldo,
+    "Asiento propuesto Haber": x.asientoHaber, "Saldo proyectado (+deudor)": x.proyectado, "Deuda EC": x.deudaEC, "Pendientes": x.pendMonto, "Diferencia": x.dif})));
+  add("Asiento Softland", asiento().map(l => ({Cuenta: l.cuenta, Nombre: D.plan_cuentas[l.cuenta] || "", CC: l.cc, Glosa: l.glosa, Auxiliar: l.aux || "", "Tipo doc": l.tipoDoc || "", "N° doc": l.numDoc || "", Fecha: l.fecha, Debe: Math.round(l.debe), Haber: Math.round(l.haber)})));
+  XLSX.writeFile(wb, `Respaldo_TC_${D.periodo}.xlsx`);
+}
+$("#navPagos").outerHTML = subsDe("pagos").map(k => `<a data-v="pagos" data-sub="${esc(k)}" class="sm">${esc(SUBS[k].t)} <span class="cnt" id="${subId(k)}"></span></a>`).join("");
+document.querySelectorAll("nav a").forEach(a => a.onclick = () => { VIEW = a.dataset.v; if (a.dataset.sub) SUB = a.dataset.sub; OPEN = OPENP = null; SEL.clear(); render(); });
+$("#veil").onclick = () => { OPEN = OPENP = null; closeDrawer(); };
+$("#btnSave").onclick = () => download(`avance_gastos_tc_${D.periodo}.json`, JSON.stringify(S, null, 1), "application/json");
+$("#btnLoad").onclick = () => $("#fileLoad").click();
+$("#fileLoad").onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(t => { localStorage.setItem(KEY, t); S = loadState(); render(); }); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") { OPEN = OPENP = null; closeDrawer(); } });
+IMPLOG = sessionStorage.getItem("gastosTCprod:implog") || ""; sessionStorage.removeItem("gastosTCprod:implog");
+VIEW = "carga"; // la carga de datos es el primer paso del cierre
+for (const k of D.cards) if (!S.cfg.cards[k.id]) S.cfg.cards[k.id] = {aux: "", rate: k.moneda === "USD" ? impliedRate(k) : 1, numDoc: (k.last4 || "") + D.periodo.slice(2, 4) + D.periodo.slice(5, 7)};
+$("#per").textContent = D.periodo_label + " · " + D.carpeta;
+document.body.insertAdjacentHTML("beforeend", `<datalist id="dlCtas">${Object.entries(D.plan_cuentas).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</datalist><datalist id="dlCc">${Object.entries(D.centros_costo).filter(([k]) => !k.endsWith("-000")).map(([k, v]) => `<option value="${k}">${esc((ccInfo(k) || {}).area || "")} · ${esc(v)}</option>`).join("")}</datalist>`);
+render();
+</script>
+</body>
+</html>

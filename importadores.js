@@ -1,0 +1,308 @@
+/* Importadores de fuentes de cargos: estados de cuenta TC (PDF), clasificación TC, cartola bancaria,
+   libro de compra y rendiciones. Lo importado se guarda en este navegador (por período) y reemplaza
+   lo que trae data_actual.js. Se carga antes del script principal de index.html. */
+"use strict";
+(function () {
+  const D = window.TC_DATA;
+  const IKEY = "gastosTCprod:imports:" + D.periodo;
+  const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+
+  const BANCOS = {
+    "SCOTIA_DEB": {nombre: "Scotiabank débito", cuenta: "1-1-01-07"},
+    "SCOTIA": {nombre: "Scotiabank cuenta corriente", cuenta: "1-1-01-07"},
+    "BCHILE": {nombre: "Banco de Chile", cuenta: "1-1-01-09"},
+    "SECURITY": {nombre: "Banco Security", cuenta: "1-1-01-05"},
+    "SANTANDER": {nombre: "Banco Santander", cuenta: "1-1-01-02"}
+  };
+  const PAGO_TC = /PAGO TC|TARJETA DE CREDITO|PAC VISA|PAGO TARJETA|PAGO AUTOMATICO TARJ/i;
+  // movimientos de cartola que no son gasto: pagos a proveedores, traspasos, sueldos, inversiones, impuestos fiscales
+  const NO_GASTO = /PROVEEDOR|TRASPASO|TRANSFERENCIA|TRANSF[ .]|REMUNERA|SUELDO|NOMINA|APORTE FONDO|FONDO MUTUO|INVERSION|DEPOSITO A PLAZO|PREVIRED|TGR|TESORERIA|LBTR|PAGO DE IMPUESTO|RESCATE/i;
+
+  /* ---------- utilidades ---------- */
+  const norm = s => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+  const numCl = s => parseInt(String(s).replace(/[$\s.]/g, ""), 10) || 0;
+  const numUs = s => { s = String(s).replace(/\s/g, ""); if (s.includes(",")) s = s.replace(/\./g, "").replace(",", "."); return parseFloat(s) || 0; };
+  function dmy(s) {
+    if (s instanceof Date) return new Date(s.getTime() - s.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+    if (typeof s === "number") { const d = new Date(Math.round((s - 25569) * 864e5)); return d.toISOString().slice(0, 10); }
+    const m = String(s || "").trim().match(/^(\d\d)[\/-](\d\d)[\/-](\d{2,4})/);
+    if (!m) return String(s || "");
+    const y = m[3].length === 2 ? "20" + m[3] : m[3];
+    return `${y}-${m[2]}-${m[1]}`;
+  }
+  const title = s => String(s).toLowerCase().replace(/\b\p{L}/gu, c => c.toUpperCase());
+  function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("No se pudo cargar " + src + " (requiere internet)")); document.head.appendChild(s); }); }
+
+  /* ---------- PDF ---------- */
+  async function pdfText(file) {
+    if (!window.pdfjsLib) { await loadScript(PDFJS + "pdf.min.js"); pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.js"; }
+    const pdf = await pdfjsLib.getDocument({data: await file.arrayBuffer()}).promise;
+    const out = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const tc = await (await pdf.getPage(p)).getTextContent();
+      const lines = [];
+      for (const it of tc.items) {
+        if (!it.str || !it.str.trim()) continue;
+        const y = Math.round(it.transform[5]);
+        let L = lines.find(l => Math.abs(l.y - y) <= 2);
+        if (!L) { L = {y, items: []}; lines.push(L); }
+        L.items.push({x: it.transform[4], s: it.str});
+      }
+      lines.sort((a, b) => b.y - a.y);
+      for (const l of lines) { l.items.sort((a, b) => a.x - b.x); out.push(l.items.map(i => i.s).join(" ").replace(/\s+/g, " ").trim()); }
+    }
+    return out.join("\n");
+  }
+  function kindOf(desc) {
+    const d = norm(desc);
+    if (d.includes("TRASPASO DEUDA")) return "traspaso";
+    if (d.includes("MONTO CANCELADO") || d.startsWith("PAGO EN EFECTIVO") || d.startsWith("PAGO ")) return "pago";
+    if (d.includes("INTERES")) return "interes";
+    if (d.includes("IMPUESTO")) return "impuesto";
+    if (d.includes("COMISION") || d.includes("SERVICIO DE ACTIVIDAD") || d.includes("ADMINISTRACION MENSUAL")) return "comision";
+    return "compra";
+  }
+  const g = (t, re, i = 1) => { const m = t.match(re); return m ? m[i] : null; };
+
+  function parseBchileNac(t) {
+    const h = {fecha_ec: dmy(g(t, /FECHA ESTADO DE CUENTA (\d\d\/\d\d\/\d{4})/)), desde: dmy(g(t, /PER[IÍ]ODO FACTURADO (\d\d\/\d\d\/\d{4})/)), hasta: dmy(g(t, /PER[IÍ]ODO FACTURADO \S+ (\d\d\/\d\d\/\d{4})/)),
+      facturado: numCl(g(t, /MONTO TOTAL FACTURADO A PAGAR \([^)]*\) \$ (-?[\d.]+)/)),
+      facturado_anterior: numCl(g(t, /MONTO FACTURADO A PAGAR \(PER[IÍ]ODO ANTERIOR\) A \$ (-?[\d.]+)/)), pagado_anterior: -numCl(g(t, /MONTO PAGADO PER[IÍ]ODO ANTERIOR \$ (-?[\d.]+)/)),
+      last4: g(t, /XXXX XXX0 \d{4} (\d{4})/)};
+    const tx = [];
+    for (const line of t.split("\n")) {
+      const m = line.match(/^(.*?)\s*(\d\d\/\d\d\/\d\d) (\d{12}) (.+?) \$ (-?[\d.]+) \$ (-?[\d.]+) (\d\d\/\d\d) \$ (-?[\d.]+)$/);
+      if (!m) continue;
+      let lugar = m[1].trim(), desc = m[4].trim();
+      if (lugar && desc.endsWith(lugar)) desc = desc.slice(0, -lugar.length).trim();
+      tx.push({fecha: dmy(m[2]), ref: m[3], desc, monto: numCl(m[8]), lugar});
+    }
+    return [h, tx];
+  }
+  function parseBchileInt(t) {
+    const h = {fecha_ec: dmy(g(t, /FECHA ESTADO DE CUENTA (\d\d\/\d\d\/\d{4})/)), desde: dmy(g(t, /PERIODO FACTURADO DESDE (\S+)/)), hasta: dmy(g(t, /PERIODO FACTURADO HASTA (\S+)/)),
+      facturado_anterior: numUs(g(t, /SALDO ANTERIOR FACTURADO US\$ (-?[\d.,]+)/)), pagado_anterior: numUs(g(t, /ABONO REALIZADO US\$ (-?[\d.,]+)/)),
+      facturado: numUs(g(t, /DEUDA TOTAL US\$ (-?[\d.,]+)/)), last4: g(t, /XXXX XXX0 \d{4} (\d{4})/)};
+    const tx = [];
+    for (const line of t.split("\n")) {
+      let m = line.match(/^(\d{4}) (\d{20,26}) (\d\d\/\d\d\/\d\d) (.+?) (-?[\d.]+,\d\d) (-?[\d.]+,\d\d)$/);
+      if (m) { tx.push({fecha: dmy(m[3]), ref: m[2], desc: m[4].replace(/\s+[A-Z]{2}$/, "").trim(), monto: numUs(m[6]), monto_origen: numUs(m[5])}); continue; }
+      m = line.match(/^(\d{4}) (\d\d\/\d\d\/\d\d) (TRASPASO DEUDA INTERNACIONAL)\s*\w*\s+(-?[\d.]+,\d\d)$/);
+      if (m) tx.push({fecha: dmy(m[2]), ref: "", desc: m[3], monto: numUs(m[4])});
+    }
+    return [h, tx];
+  }
+  function parseScotiaNac(t) {
+    const h = {fecha_ec: dmy(g(t, /Fecha Estado de Cuenta (\d\d\/\d\d\/\d{4})/)), desde: dmy(g(t, /Per[ií]odo Facturado (\d\d\/\d\d\/\d{4})/)), hasta: dmy(g(t, /Per[ií]odo Facturado \S+ (\d\d\/\d\d\/\d{4})/)),
+      facturado: numCl(g(t, /Monto Total Facturado a Pagar\s*\(A\+B\+C\+D\) \$ (-?[\d.]+)/)),
+      facturado_anterior: numCl(g(t, /\(Per[ií]odo Anterior\)\(A\) \$ (-?[\d.]+)/)), pagado_anterior: -numCl(g(t, /Monto Pagado Per[ií]odo Anterior \$ (-?[\d.]+)/)),
+      last4: g(t, /XXXX-XXXX-XXXX-(\d{4})/)};
+    const L = t.split("\n"), tx = [];
+    L.forEach((line, i) => {
+      const next = L[i + 1] || "";
+      let m = line.match(/^(?:(.*?) )?(\d\d\/\d\d\/\d{4}) (\d{4}) (.+?) \$ (-?[\d.]+) \$ (-?[\d.]+) (\d+\/\d+) \$ (-?[\d.]+)$/);
+      if (m) { tx.push({fecha: dmy(m[2]), ref: g(next, /^(\d{6,})/) || "", desc: m[4].trim(), monto: numCl(m[8]), lugar: (m[1] || "").trim()}); return; }
+      m = line.match(/^(?:(.*?) )?(\d\d\/\d\d\/\d{4}) (\d{4}) (.+?) \$ \$ (\d+\/\d+) \$$/);
+      const n = next.match(/^(\d{6,}) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)$/);
+      if (m && n) tx.push({fecha: dmy(m[2]), ref: n[1], desc: m[4].trim(), monto: numCl(n[4])});
+    });
+    return [h, tx];
+  }
+  function parseScotiaInt(t) {
+    const h = {fecha_ec: dmy(g(t, /Fecha Estado de Cuenta (\d\d\/\d\d\/\d{4})/)), desde: dmy(g(t, /Per[ií]odo Facturado Desde (\S+)/)), hasta: dmy(g(t, /Per[ií]odo Facturado Hasta (\S+)/)),
+      facturado_anterior: numUs(g(t, /Saldo Anterior Facturado (?:USD )?(-?[\d.,]+)/)), pagado_anterior: numUs(g(t, /Abono Realizado USD (-?[\d.,]+)/)),
+      facturado: numUs(g(t, /Deuda Total USD (-?[\d.,]+)/)), last4: g(t, /XXXX-XXXX-XXXX-(\d{4})/)};
+    const L = t.split("\n"), tx = [];
+    L.forEach((line, i) => {
+      const m = line.match(/^(\d{18}) (\d\d\/\d\d\/\d{4}) (.+?) (-?[\d.,]+) USD ?(-?[\d.,]+)?$/);
+      if (m) tx.push({fecha: dmy(m[2]), ref: m[1], desc: m[3].trim(), monto: numUs(m[5] || (L[i + 1] || m[4]).trim()), monto_origen: numUs(m[4])});
+    });
+    return [h, tx];
+  }
+  async function parseEC(file) {
+    const t = await pdfText(file);
+    let banco, tipo;
+    let m = t.match(/^ESTADO DE CUENTA (NACIONAL|INTERNACIONAL) DE TARJETA/m);
+    if (m) { banco = "BCHILE"; tipo = m[1]; }
+    else if ((m = t.match(/^Estado de Cuenta (Nacional|Internacional) de Tarjeta/m))) { banco = "SCOTIA"; tipo = m[1].toUpperCase(); }
+    else throw new Error(file.name + ": no reconozco el formato (se esperan EC de Banco de Chile o Scotiabank)");
+    const [h, tx] = banco === "BCHILE" ? (tipo === "NACIONAL" ? parseBchileNac(t) : parseBchileInt(t)) : (tipo === "NACIONAL" ? parseScotiaNac(t) : parseScotiaInt(t));
+    if (!h.fecha_ec || !tx.length) throw new Error(file.name + ": no pude leer la fecha o los movimientos del EC");
+    const fn = file.name.match(/TC (NACIONAL|INTERNACIONAL) (.+?) \w{3}-\d\d\.pdf$/i);
+    const titular = fn ? title(fn[2]) : title((g(t, /(?:NOMBRE DEL TITULAR|Nombre del Titular) (.+)/) || "Sin nombre").replace(/[ .]+$/, ""));
+    const cid = `${banco}-${h.last4 || "0000"}-${tipo === "NACIONAL" ? "NAC" : "INT"}`;
+    const card = {id: cid, banco, banco_nombre: banco === "BCHILE" ? "Banco de Chile" : "Scotiabank", titular, tipo, last4: h.last4, moneda: tipo === "NACIONAL" ? "CLP" : "USD",
+      cuenta: banco === "BCHILE" ? "2-1-01-14" : "2-1-01-17", archivo: file.name, ...h};
+    tx.forEach((x, i) => Object.assign(x, {id: `${cid}-${String(i + 1).padStart(3, "0")}`, card: cid, moneda: card.moneda, kind: kindOf(x.desc)}));
+    // control: el EC debe cuadrar
+    const s = tx.reduce((a, x) => a + x.monto, 0);
+    const esperado = (h.facturado_anterior || 0) + s; // los pagos y traspasos ya vienen como movimientos
+    card.cuadra = Math.abs(esperado - h.facturado) < (card.moneda === "USD" ? 0.02 : 1);
+    return {card, tx};
+  }
+
+  /* ---------- Excel ---------- */
+  async function readBook(file) {
+    if (!window.XLSX) throw new Error("No se pudo cargar la librería de Excel (requiere internet)");
+    return XLSX.read(await file.arrayBuffer(), {cellDates: true});
+  }
+  function sheetRows(ws) { return XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: null}); }
+  function findHeader(rows, must) {
+    for (let i = 0; i < Math.min(rows.length, 40); i++) {
+      const h = (rows[i] || []).map(norm);
+      if (must.every(k => h.some(c => c.includes(k)))) return i;
+    }
+    return -1;
+  }
+  function tableFrom(wb, must, prefer) {
+    const names = prefer ? [...wb.SheetNames].sort((a, b) => (norm(b).includes(prefer) ? 1 : 0) - (norm(a).includes(prefer) ? 1 : 0)) : wb.SheetNames;
+    for (const n of names) {
+      const rows = sheetRows(wb.Sheets[n]);
+      const hi = findHeader(rows, must);
+      if (hi >= 0) {
+        const hdr = rows[hi].map(c => norm(c));
+        const col = (...keys) => { for (const k of keys) { const i = hdr.findIndex(c => c === k); if (i >= 0) return i; } for (const k of keys) { const i = hdr.findIndex(c => c.includes(k)); if (i >= 0) return i; } return -1; };
+        return {rows: rows.slice(hi + 1).filter(r => r && r.some(v => v !== null && v !== "")), col, sheet: n};
+      }
+    }
+    return null;
+  }
+  const val = (r, i) => i >= 0 ? r[i] : null;
+
+  async function parseClasificacion(file) {
+    const T = tableFrom(await readBook(file), ["FECHA", "MONTO", "USUARIO"], "DATA");
+    if (!T) throw new Error("No encontré la hoja con columnas Fecha, Monto y Usuario");
+    const c = {f: T.col("FECHA"), d: T.col("DESCRIPCION"), m: T.col("MONTO"), mo: T.col("MONEDA"), o: T.col("ARCHIVO ORIGEN"), u: T.col("USUARIO"), bu: T.col("BU/AREA"),
+      gl: T.col("DESCRIPCION RENDICION"), cta: T.col("CTA CONTABLE"), cd: T.col("DESCRIPCION CUENTA"), cc: T.col("CENTRO DE COSTO")};
+    return T.rows.filter(r => val(r, c.f) && typeof val(r, c.m) === "number").map(r => ({fecha: dmy(val(r, c.f)), desc: String(val(r, c.d) ?? ""), monto: val(r, c.m), moneda: val(r, c.mo) || "CLP",
+      origen: val(r, c.o), usuario: val(r, c.u), bu: val(r, c.bu), glosa: val(r, c.gl), cuenta: val(r, c.cta), cuenta_desc: val(r, c.cd), cc: val(r, c.cc)}));
+  }
+  function cardOfClasif(r, cards) {
+    const u = norm(r.usuario), intl = norm(r.origen).includes("INTERNACIONAL");
+    const k = cards.find(k => { const p = norm(k.titular).split(" "); return u.includes(p[0]) && u.includes(p[p.length - 1]) && (k.tipo === "INTERNACIONAL") === intl; });
+    return k ? k.id : null;
+  }
+
+  async function parseCartola(file, bancoKey) {
+    const B = BANCOS[bancoKey];
+    let rows = [];
+    if (/\.pdf$/i.test(file.name)) {
+      const t = await pdfText(file);
+      const y = D.periodo.slice(0, 4);
+      for (const line of t.split("\n")) {
+        const m = line.match(/^(\d\d\/\d\d) (.+?) ((?:\d{1,3}(?:\.\d{3})+|\d+))(?: [\d.]+)?$/);
+        if (!m || /SALDO|TRASPASO DE:|DEPOSITO|ABONO/i.test(m[2])) continue;
+        const [d, mo] = m[1].split("/");
+        rows.push({fecha: `${y}-${mo}-${d}`, desc: m[2].replace(/\s+(INTERNET|CENTRAL|OF\. \w+)$/, ""), doc: "", monto: numCl(m[3])});
+      }
+    } else {
+      const T = tableFrom(await readBook(file), ["FECHA", "DESCRIP", "CARGO"]);
+      if (!T) throw new Error("No encontré columnas Fecha, Descripción y Cargo en la cartola");
+      const c = {f: T.col("FECHA"), d: T.col("DESCRIPCION", "DESCRIP"), doc: T.col("NUMERO DOCUMENTO", "N° DOCUMENTO", "DOCUMENTO"), cargo: T.col("CARGO", "CARGOS"), idr: T.col("ID RENDICION"),
+        bu: T.col("BU/AREA"), gl: T.col("DESCRIPCION RENDICION"), cta: T.col("CTA CONTABLE"), cd: T.col("DESCRIPCION"), cc: T.col("CENTRO DE COSTO")};
+      // la 2a "Descripción" (de la cuenta) va después de "Cta Contable"
+      const hdrIdx = c.cta >= 0 ? c.cta + 1 : -1;
+      for (const r of T.rows) {
+        const cargo = val(r, c.cargo); const f = val(r, c.f);
+        if (typeof cargo !== "number" || !cargo || !f) continue;
+        if (typeof f === "number" && (f < 30000 || f > 80000)) continue; // filas de totales
+        rows.push({fecha: dmy(f), desc: String(val(r, c.d) ?? ""), doc: val(r, c.doc), monto: Math.abs(cargo), id_rend: val(r, c.idr), bu: val(r, c.bu), glosa: val(r, c.gl),
+          cuenta: val(r, c.cta), cuenta_desc: hdrIdx >= 0 ? val(r, hdrIdx) : null, cc: val(r, c.cc)});
+      }
+    }
+    const total = rows.length;
+    rows = rows.filter(r => !PAGO_TC.test(r.desc) && !NO_GASTO.test(r.desc)); // pagos de tarjeta van en Pagos; el resto no es gasto
+    rows.excluidos = total - rows.length;
+    const out = rows.map(r => ({...r, banco: bancoKey, banco_nombre: B.nombre, cuenta_banco: B.cuenta, archivo: file.name}));
+    out.excluidos = rows.excluidos;
+    return out;
+  }
+
+  async function parseLibro(file) {
+    const T = tableFrom(await readBook(file), ["FOLIO", "RAZON SOCIAL"], "LIBRO");
+    if (!T) throw new Error("No encontré columnas Folio y Razón Social (libro de compra del SII)");
+    const c = {id: T.col("ID INTERNO"), rut: T.col("RUT PROVEEDOR"), rz: T.col("RAZON SOCIAL"), fo: T.col("FOLIO"), td: T.col("TIPO DOC"), f: T.col("FECHA DOCTO"),
+      tot2: T.col("MONTO TOTAL2"), tot: T.col("MONTO TOTAL"), cta: T.col("CUENTA"), cc: T.col("CENTRO COSTO"), ds: T.col("DESCRIPCION")};
+    return T.rows.filter(r => val(r, c.fo)).map(r => ({id_interno: val(r, c.id), rut: val(r, c.rut), razon: val(r, c.rz), folio: val(r, c.fo), tipo_doc: val(r, c.td), fecha: dmy(val(r, c.f)),
+      total: Number(val(r, c.tot2) ?? val(r, c.tot)) || 0, cuenta: val(r, c.cta), cc: val(r, c.cc), desc: val(r, c.ds)}));
+  }
+
+  async function parseRendiciones(file) {
+    const T = tableFrom(await readBook(file), ["ID", "MONTO"], "RENDICIONES");
+    if (!T) throw new Error("No encontré la hoja de rendiciones (columnas ID y Monto)");
+    const c = {id: T.col("ID"), p: T.col("CREE PAR", "CREADO POR"), f: T.col("FECHA DE TRANSACCION", "FECHA"), d: T.col("DESCRIPCION (INGRESAR EN MAYOR)", "DESCRIPCION"),
+      m: T.col("MONTO (CLP)", "MONTO"), medio: T.col("CENTRO COSTO2", "MEDIO"), e: T.col("ESTADO DE APROBACION"), dv: T.col("DIVISA"), sp: T.col("STATUS PAGO"),
+      cta: T.col("CTA CONTABLE"), cc: T.col("CENTRO DE COSTO")};
+    return T.rows.filter(r => val(r, c.id) !== null && !isNaN(Number(val(r, c.id)))).map(r => ({id: Number(val(r, c.id)), persona: val(r, c.p), fecha: dmy(val(r, c.f)), desc: val(r, c.d),
+      monto: Number(val(r, c.m)) || 0, medio: val(r, c.medio), estado: val(r, c.e), divisa: val(r, c.dv) || "CLP", status_pago: val(r, c.sp), cuenta: val(r, c.cta), cc: val(r, c.cc), archivo: file.name}));
+  }
+
+  /* ---------- almacenamiento y aplicación ---------- */
+  let IMP = {};
+  try { IMP = JSON.parse(localStorage.getItem(IKEY) || "{}"); } catch (e) { IMP = {}; }
+  const saveImp = () => localStorage.setItem(IKEY, JSON.stringify(IMP));
+
+  // cargos de cartola desde la carpeta (débito Scotia) con el mismo formato que los importados
+  D.cartola_cargos = (D.debito || []).filter(r => !PAGO_TC.test(r.desc) && !NO_GASTO.test(r.desc)).map(r => ({...r, banco: "SCOTIA_DEB", banco_nombre: BANCOS.SCOTIA_DEB.nombre, cuenta_banco: BANCOS.SCOTIA_DEB.cuenta}));
+  D.archivos = D.archivos || {};
+  D.fuente = {tc: "carpeta", clasificacion: "carpeta", cartola: "carpeta", libro: "carpeta", rendiciones: "carpeta"};
+
+  if (IMP.tc) {
+    const ids = new Set(IMP.tc.cards.map(c => c.id));
+    D.cards = D.cards.filter(c => !ids.has(c.id)).concat(IMP.tc.cards);
+    D.ec_tx = D.ec_tx.filter(x => !ids.has(x.card)).concat(IMP.tc.ec_tx);
+    D.archivos.tc = D.cards.map(c => c.archivo); D.fuente.tc = IMP.tc.cuando;
+  }
+  if (IMP.clasificacion) { D.clasificacion = IMP.clasificacion.rows; D.archivos.clasificacion = IMP.clasificacion.archivo; D.fuente.clasificacion = IMP.clasificacion.cuando; }
+  if (IMP.cartola) {
+    const bancos = new Set(Object.keys(IMP.cartola.bancos));
+    D.cartola_cargos = D.cartola_cargos.filter(r => !bancos.has(r.banco)).concat(...Object.values(IMP.cartola.bancos).map(b => b.rows));
+    D.archivos.cartola = Object.values(IMP.cartola.bancos).map(b => b.archivo).join(", "); D.fuente.cartola = IMP.cartola.cuando;
+  }
+  if (IMP.libro) { D.libro_compra = IMP.libro.rows.concat(D.libro_compra.filter(x => x.mes_anterior)); D.archivos.libro = IMP.libro.archivo; D.fuente.libro = IMP.libro.cuando; }
+  if (IMP.rendiciones) {
+    const ids = new Set(IMP.rendiciones.rows.map(r => String(r.id)));
+    D.rendiciones = D.rendiciones.filter(r => !ids.has(String(r.id))).concat(IMP.rendiciones.rows);
+    D.archivos.rendiciones = IMP.rendiciones.archivo; D.fuente.rendiciones = IMP.rendiciones.cuando;
+  }
+  // tarjetas virtuales para los cargos de cartola (una por banco)
+  for (const k of [...new Set(D.cartola_cargos.map(r => r.banco))]) {
+    const r0 = D.cartola_cargos.find(r => r.banco === k);
+    const [y, m] = D.periodo.split("-").map(Number);
+    D.cards.push({id: "CART-" + k, banco: k, banco_nombre: r0.banco_nombre, titular: r0.banco_nombre, tipo: "CARTOLA", last4: "", moneda: "CLP", cuenta: r0.cuenta_banco,
+      archivo: r0.archivo, fecha_ec: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10), desde: D.periodo + "-01", hasta: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10), facturado: 0, virtual: true});
+  }
+  D.cartola_cargos.forEach((r, i) => D.ec_tx.push({id: `CART-${r.banco}-${String(i + 1).padStart(3, "0")}`, card: "CART-" + r.banco, fecha: r.fecha, ref: r.doc ?? "", desc: r.desc, monto: r.monto,
+    moneda: "CLP", kind: /SEGURO|MANTENCION|PLAN CTA/i.test(r.desc) ? "comision" : ["comision", "interes", "impuesto"].includes(kindOf(r.desc)) ? kindOf(r.desc) : "compra", src: "cartola", cart: r}));
+
+  const stamp = () => new Date().toLocaleString("es-CL", {dateStyle: "short", timeStyle: "short"});
+  window.IMPORTADORES = {
+    BANCOS,
+    async tc(files) {
+      const res = [], errs = [];
+      for (const f of files) { try { res.push(await parseEC(f)); } catch (e) { errs.push(e.message); } }
+      if (!res.length) throw new Error(errs.join("\n"));
+      const prev = IMP.tc || {cards: [], ec_tx: []};
+      const ids = new Set(res.map(r => r.card.id));
+      IMP.tc = {cards: prev.cards.filter(c => !ids.has(c.id)).concat(res.map(r => r.card)), ec_tx: prev.ec_tx.filter(x => !ids.has(x.card)).concat(...res.map(r => r.tx)), cuando: stamp()};
+      saveImp();
+      return {ok: res.map(r => `${r.card.titular} ${r.card.tipo.toLowerCase()} (${r.tx.length} movimientos${r.card.cuadra ? "" : ", NO cuadra con el facturado"})`), errs};
+    },
+    async clasificacion(file) {
+      const rows = await parseClasificacion(file);
+      rows.forEach(r => r.card = cardOfClasif(r, D.cards));
+      IMP.clasificacion = {rows, archivo: file.name, cuando: stamp()}; saveImp();
+      return {ok: [`${rows.length} filas (${rows.filter(r => !r.card).length} sin tarjeta reconocida)`], errs: []};
+    },
+    async cartola(file, banco) {
+      const rows = await parseCartola(file, banco);
+      IMP.cartola = IMP.cartola || {bancos: {}};
+      IMP.cartola.bancos[banco] = {rows, archivo: file.name}; IMP.cartola.cuando = stamp(); saveImp();
+      return {ok: [`${rows.length} cargos de ${BANCOS[banco].nombre} (${rows.excluidos} movimientos excluidos por no ser gasto: pagos de tarjeta, proveedores, traspasos, sueldos, inversiones)`], errs: []};
+    },
+    async libro(file) { const rows = await parseLibro(file); IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`], errs: []}; },
+    async rendiciones(file) { const rows = await parseRendiciones(file); IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} rendiciones`], errs: []}; },
+    quitar(fuente) { delete IMP[fuente]; saveImp(); },
+    _parsers: {parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion}
+  };
+})();

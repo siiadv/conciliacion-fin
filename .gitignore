@@ -1,0 +1,15 @@
+# Datos de cada mes que genera tc_extract.py (datos reales de la empresa)
+data_2*.js
+# Archivos fuente y respaldos de avance
+*.pdf
+*.xlsx
+*.xls
+*.csv
+*.json
+_test*
+# Claves y configuración local
+.env
+.env.*
+.vercel/
+node_modules/
+__pycache__/
