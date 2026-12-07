@@ -21,8 +21,11 @@ Cómo cargar un mes
       (para instalarlas: pip install openpyxl pypdf).
 2. Opción desde la app:
    En "Archivos del mes", elige el mes y usa Importar o Reemplazar.
-   Desde la app se pueden importar estados de cuenta, clasificación TC, cartolas, libro de compra y rendiciones.
-   Los pagos de tarjeta de las cartolas, Cabify/Uber y el mayor solo se cargan con tc_extract.py.
+   Desde la app se importan todas las fuentes: estados de cuenta (PDF), clasificación TC (trae también los centros de costo),
+   cartolas (cargos y pagos de tarjeta), libro de compra, rendiciones, Cabify y Uber clasificados, y el mayor anual
+   (AAAAfull.xlsx, que trae también el plan de cuentas). En internet es la única forma de cargar un mes.
+   El plan de cuentas y los centros de costo se reutilizan del mes anterior si el mes no los trae.
+   Lo importado en el mes siguiente se usa solo como apoyo (EC emitidos, pagos, facturas tardías).
 
 Importante al usarla localmente
 - El avance (clasificaciones, vínculos, conciliaciones) queda guardado en el navegador de este computador, separado por mes.

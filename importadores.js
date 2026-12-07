@@ -1,6 +1,7 @@
-/* Importadores de fuentes de cargos: estados de cuenta TC (PDF), clasificación TC, cartola bancaria,
-   libro de compra y rendiciones. Lo importado se guarda en este navegador (por período) y reemplaza
-   lo que trae data_actual.js. Se carga antes del script principal de index.html. */
+/* Importadores de todas las fuentes del mes: estados de cuenta TC (PDF), clasificación TC y centros de costo,
+   cartolas (cargos y pagos de tarjeta), libro de compra, rendiciones, Cabify/Uber y mayor con plan de cuentas.
+   Lo importado se guarda por período (y en la nube cuando la app está en línea) y reemplaza los datos precargados.
+   Se carga antes del script principal de index.html. */
 "use strict";
 (function () {
   const D = window.TC_DATA;
@@ -30,6 +31,10 @@
     const y = m[3].length === 2 ? "20" + m[3] : m[3];
     return `${y}-${m[2]}-${m[1]}`;
   }
+  const CUENTA_TC = {BCHILE: "2-1-01-14", SCOTIA: "2-1-01-17"};
+  const sumMes = (p, d) => { const [y, m] = p.split("-").map(Number), t = new Date(y, m - 1 + d, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}`; };
+  const finMes = p => { const [y, m] = p.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+  const leerImp = p => { try { return JSON.parse(localStorage.getItem("gastosTCprod:imports:" + p) || "{}"); } catch (e) { return {}; } };
   const title = s => String(s).toLowerCase().replace(/\b\p{L}/gu, c => c.toUpperCase());
   function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("No se pudo cargar " + src + " (requiere internet)")); document.head.appendChild(s); }); }
 
@@ -169,13 +174,22 @@
   }
   const val = (r, i) => i >= 0 ? r[i] : null;
 
+  // centros de costo (XX-000 = área, XX-YYY = grupo) desde la hoja Params de la clasificación TC
+  function centrosDe(wb) {
+    const n = wb.SheetNames.find(x => norm(x) === "PARAMS"), C = {};
+    if (!n) return C;
+    for (const r of sheetRows(wb.Sheets[n])) for (let i = 0; r && i < r.length - 1; i++)
+      if (typeof r[i] === "string" && /^\d\d-\d{3}$/.test(r[i].trim()) && typeof r[i + 1] === "string") C[r[i].trim()] = r[i + 1].trim();
+    return C;
+  }
   async function parseClasificacion(file) {
-    const T = tableFrom(await readBook(file), ["FECHA", "MONTO", "USUARIO"], "DATA");
+    const wb = await readBook(file), T = tableFrom(wb, ["FECHA", "MONTO", "USUARIO"], "DATA");
     if (!T) throw new Error("No encontré la hoja con columnas Fecha, Monto y Usuario");
     const c = {f: T.col("FECHA"), d: T.col("DESCRIPCION"), m: T.col("MONTO"), mo: T.col("MONEDA"), o: T.col("ARCHIVO ORIGEN"), u: T.col("USUARIO"), bu: T.col("BU/AREA"),
       gl: T.col("DESCRIPCION RENDICION"), cta: T.col("CTA CONTABLE"), cd: T.col("DESCRIPCION CUENTA"), cc: T.col("CENTRO DE COSTO")};
-    return T.rows.filter(r => val(r, c.f) && typeof val(r, c.m) === "number").map(r => ({fecha: dmy(val(r, c.f)), desc: String(val(r, c.d) ?? ""), monto: val(r, c.m), moneda: val(r, c.mo) || "CLP",
+    const rows = T.rows.filter(r => val(r, c.f) && typeof val(r, c.m) === "number").map(r => ({fecha: dmy(val(r, c.f)), desc: String(val(r, c.d) ?? ""), monto: val(r, c.m), moneda: val(r, c.mo) || "CLP",
       origen: val(r, c.o), usuario: val(r, c.u), bu: val(r, c.bu), glosa: val(r, c.gl), cuenta: val(r, c.cta), cuenta_desc: val(r, c.cd), cc: val(r, c.cc)}));
+    return {rows, centros: centrosDe(wb)};
   }
   function cardOfClasif(r, cards) {
     const u = norm(r.usuario), intl = norm(r.origen).includes("INTERNACIONAL");
@@ -218,6 +232,76 @@
     return out;
   }
 
+  // pagos de tarjeta en la cartola de la cuenta corriente (Banco de Chile en PDF, Scotiabank en Excel)
+  async function parsePagos(file, banco) {
+    const B = BANCOS[banco], out = [];
+    if (/\.pdf$/i.test(file.name)) {
+      const t = await pdfText(file), y = D.periodo.slice(0, 4);
+      for (const line of t.split("\n")) {
+        const m = line.match(/^(\d\d\/\d\d)\s+(.+?)\s+((?:\d{1,3}(?:\.\d{3})+|\d+))(?:\s+[\d.]+)?\s*$/);
+        if (!m || !PAGO_TC.test(m[2]) || /LINEA/i.test(m[2])) continue;
+        const [d, mo] = m[1].split("/");
+        out.push({fecha: `${y}-${mo}-${d}`, desc: m[2].replace(/\s+(INTERNET|CENTRAL|OF\. \w+)$/, ""), monto: numCl(m[3]), doc: ""});
+      }
+    } else {
+      const wb = await readBook(file);
+      for (const n of wb.SheetNames) for (const r of sheetRows(wb.Sheets[n])) {
+        if (!r || !r[0] || !PAGO_TC.test(String(r[1] ?? ""))) continue;
+        const f0 = r[0] instanceof Date ? r[0] : String(r[0]).trim();
+        if (!(f0 instanceof Date) && !/^\d\d[-\/]\d\d[-\/]\d{4}/.test(f0)) continue;
+        const monto = typeof r[3] === "number" ? Math.abs(r[3]) : numCl(r[3]);
+        if (monto) out.push({fecha: dmy(f0), desc: String(r[1]).trim(), monto, doc: r[2] ?? ""});
+      }
+      if (!out.length) { // cartola con encabezados (Fecha, Descripción, Cargo)
+        const T = tableFrom(wb, ["FECHA", "DESCRIP", "CARGO"]);
+        if (T) { const c = {f: T.col("FECHA"), d: T.col("DESCRIPCION", "DESCRIP"), doc: T.col("NUMERO DOCUMENTO", "N° DOCUMENTO", "DOCUMENTO"), cargo: T.col("CARGO", "CARGOS")};
+          for (const r of T.rows) { const d = String(val(r, c.d) ?? ""), m = val(r, c.cargo);
+            if (val(r, c.f) && PAGO_TC.test(d) && m) out.push({fecha: dmy(val(r, c.f)), desc: d.trim(), monto: Math.abs(typeof m === "number" ? m : numCl(m)), doc: val(r, c.doc) ?? ""}); } }
+      }
+    }
+    return out.map((p, i) => ({...p, id: `PAGO-${banco}-${String(i + 1).padStart(3, "0")}`, banco, cuenta_banco: B.cuenta, archivo: file.name}));
+  }
+
+  // viajes de Cabify o Uber ("Cabify clasificado" / "Uber clasificado": hojas Consumption reports y PARAMS)
+  async function parseMovilidad(file, kind) {
+    const wb = await readBook(file);
+    const hoja = nom => { const n = wb.SheetNames.find(x => norm(x) === norm(nom)); return n ? sheetRows(wb.Sheets[n]) : null; };
+    const cons = hoja("Consumption reports");
+    if (!cons) throw new Error(file.name + ": no encontré la hoja \"Consumption reports\" del reporte clasificado");
+    const params = {};
+    for (const r of hoja("PARAMS") || []) if (r && r[1] && r[2]) params[norm(r[1])] = r[2];
+    const U = kind === "UBER", out = [];
+    for (const r of cons.slice(1)) {
+      if (!r || !r[0]) continue;
+      const monto = typeof r[2] === "number" ? r[2] : parseFloat(String(r[2]).replace(",", "."));
+      if (isNaN(monto)) continue;
+      out.push({code: r[0], persona: r[1], monto, moneda: U ? r[3] || "CLP" : "CLP", cuenta: U ? r[4] : r[3], cc: (U ? r[6] : r[5]) || params[norm(r[1])] || null,
+        en_tc: U ? null : r[6] ?? null, fuente: kind});
+    }
+    return out;
+  }
+
+  // mayor anual de Softland (MAYORES ANUALES\AAAAfull.xlsx): cuentas de tarjeta hasta fin de mes + plan de cuentas
+  async function parseMayor(file) {
+    const wb = await readBook(file), rows = sheetRows(wb.Sheets[wb.SheetNames[0]]), hasta = finMes(D.periodo);
+    const mayor = Object.fromEntries(Object.values(CUENTA_TC).map(c => [c, {lineas: [], saldo_inicial: null, nombre: ""}])), plan = {};
+    for (const r of rows.slice(1)) {
+      if (!r || !r[0]) continue;
+      const s0 = String(r[0]).trim(), code = s0.split(/\s+/)[0], nombre = s0.slice(code.length).replace(/\s+/g, " ").trim();
+      if (!/^\d/.test(code)) continue;
+      if (!(code in plan)) plan[code] = nombre;
+      const o = mayor[code]; if (!o) continue;
+      o.nombre = nombre;
+      const f = dmy(r[1]), debe = Number(r[11]) || 0, haber = Number(r[12]) || 0, saldo = Number(r[13]) || 0;
+      if (o.saldo_inicial === null) o.saldo_inicial = saldo - debe + haber;
+      if (f > hasta) continue;
+      o.lineas.push({fecha: f, comp: r[2], tipo: r[3], aux: r[7], tipo_doc: r[8], num_doc: r[9], debe, haber, saldo, glosa: r[14]});
+    }
+    for (const o of Object.values(mayor)) if (o.saldo_inicial === null) o.saldo_inicial = 0;
+    if (!Object.keys(plan).length) throw new Error(file.name + ": no parece un mayor de Softland (primera columna: código y nombre de la cuenta)");
+    return {mayor, plan};
+  }
+
   async function parseLibro(file) {
     const T = tableFrom(await readBook(file), ["FOLIO", "RAZON SOCIAL"], "LIBRO");
     if (!T) throw new Error("No encontré columnas Folio y Razón Social (libro de compra del SII)");
@@ -242,10 +326,11 @@
   try { IMP = JSON.parse(localStorage.getItem(IKEY) || "{}"); } catch (e) { IMP = {}; }
   const saveImp = () => localStorage.setItem(IKEY, JSON.stringify(IMP));
 
-  // cargos de cartola desde la carpeta (débito Scotia) con el mismo formato que los importados
+  // cargos de cartola precargados (débito Scotia) con el mismo formato que los importados
   D.cartola_cargos = (D.debito || []).filter(r => !PAGO_TC.test(r.desc) && !NO_GASTO.test(r.desc)).map(r => ({...r, banco: "SCOTIA_DEB", banco_nombre: BANCOS.SCOTIA_DEB.nombre, cuenta_banco: BANCOS.SCOTIA_DEB.cuenta}));
   D.archivos = D.archivos || {};
-  D.fuente = {tc: "carpeta", clasificacion: "carpeta", cartola: "carpeta", libro: "carpeta", rendiciones: "carpeta"};
+  D.fuente = {}; // clave de importación → fecha y hora en que se importó (sin clave: datos precargados o nada)
+  D.movilidad = D.movilidad || []; D.pagos = D.pagos || []; D.mayor = D.mayor || {}; D.plan_cuentas = D.plan_cuentas || {}; D.centros_costo = D.centros_costo || {};
 
   if (IMP.tc) {
     const ids = new Set(IMP.tc.cards.map(c => c.id));
@@ -254,6 +339,22 @@
     D.archivos.tc = D.cards.map(c => c.archivo); D.fuente.tc = IMP.tc.cuando;
   }
   if (IMP.clasificacion) { D.clasificacion = IMP.clasificacion.rows; D.archivos.clasificacion = IMP.clasificacion.archivo; D.fuente.clasificacion = IMP.clasificacion.cuando; }
+  // si la clasificación se importó antes que los EC, se vuelve a buscar la tarjeta de cada fila
+  D.clasificacion.forEach(r => { if (!r.card) r.card = cardOfClasif(r, D.cards.filter(k => !k.virtual)); });
+  if (IMP.pagos) for (const [b, x] of Object.entries(IMP.pagos)) {
+    D.pagos = D.pagos.filter(p => p.banco !== b).concat(x.rows); D.archivos["pagos:" + b] = x.archivo; D.fuente["pagos:" + b] = x.cuando;
+  }
+  if (IMP.movilidad) for (const [k, x] of Object.entries(IMP.movilidad)) {
+    D.movilidad = D.movilidad.filter(m => m.fuente !== k || m.mes_anterior).concat(x.rows); D.archivos["movilidad:" + k] = x.archivo; D.fuente["movilidad:" + k] = x.cuando;
+  }
+  if (IMP.mayor) { D.mayor = IMP.mayor.mayor; Object.assign(D.plan_cuentas, IMP.mayor.plan); D.archivos.mayor = IMP.mayor.archivo; D.fuente.mayor = IMP.mayor.cuando; }
+  if (IMP.centros) { Object.assign(D.centros_costo, IMP.centros.map); D.archivos.centros = IMP.centros.archivo; D.fuente.centros = IMP.centros.cuando; }
+  // plan de cuentas y centros de costo cambian poco: si el mes no los trae, se usan los del mes importado más cercano hacia atrás
+  for (let b = 1; b <= 12 && (!Object.keys(D.plan_cuentas).length || !Object.keys(D.centros_costo).length); b++) {
+    const P = leerImp(sumMes(D.periodo, -b)), mb = sumMes(D.periodo, -b);
+    if (!Object.keys(D.plan_cuentas).length && P.mayor) { Object.assign(D.plan_cuentas, P.mayor.plan); D.archivos.plan = P.mayor.archivo; D.fuente.plan_de = mb; }
+    if (!Object.keys(D.centros_costo).length && P.centros) { Object.assign(D.centros_costo, P.centros.map); D.archivos.centros = P.centros.archivo; D.fuente.centros_de = mb; }
+  }
   if (IMP.cartola) {
     const bancos = new Set(Object.keys(IMP.cartola.bancos));
     D.cartola_cargos = D.cartola_cargos.filter(r => !bancos.has(r.banco)).concat(...Object.values(IMP.cartola.bancos).map(b => b.rows));
@@ -265,6 +366,23 @@
     D.rendiciones = D.rendiciones.filter(r => !ids.has(String(r.id))).concat(IMP.rendiciones.rows);
     D.archivos.rendiciones = IMP.rendiciones.archivo; D.fuente.rendiciones = IMP.rendiciones.cuando;
   }
+  // mes anterior importado: facturas y viajes que llegaron tarde también sirven para conciliar este mes
+  const ANT = leerImp(sumMes(D.periodo, -1));
+  if (ANT.libro && !D.libro_compra.some(x => x.mes_anterior)) D.libro_compra = D.libro_compra.concat(ANT.libro.rows.map(x => ({...x, mes_anterior: true})));
+  if (ANT.rendiciones) { const ids = new Set(D.rendiciones.map(r => String(r.id))); D.rendiciones = D.rendiciones.concat(ANT.rendiciones.rows.filter(r => !ids.has(String(r.id)))); }
+  if (ANT.movilidad) for (const [k, x] of Object.entries(ANT.movilidad))
+    if (!D.movilidad.some(m => m.fuente === k && m.mes_anterior)) D.movilidad = D.movilidad.concat(x.rows.map(m => ({...m, mes_anterior: true})));
+  // mes siguiente (M+1) armado con lo importado en ese mes, si no vino precargado
+  if (!window.TC_NEXT && window.TC_MES_SIG) {
+    const S = leerImp(window.TC_MES_SIG);
+    if (S.tc || S.pagos || S.libro || S.rendiciones) {
+      const cards = S.tc ? S.tc.cards : [];
+      window.TC_NEXT = {periodo: window.TC_MES_SIG, importado: true, cards, ec_tx: S.tc ? S.tc.ec_tx : [], pagos: [].concat(...Object.values(S.pagos || {}).map(x => x.rows)),
+        libro_compra: S.libro ? S.libro.rows : [], rendiciones: S.rendiciones ? S.rendiciones.rows : [],
+        archivos: {tc: cards.map(c => c.archivo), libro: S.libro ? S.libro.archivo : "", rendiciones: S.rendiciones ? S.rendiciones.archivo : ""}};
+    }
+  }
+
   // tarjetas virtuales para los cargos de cartola (una por banco)
   for (const k of [...new Set(D.cartola_cargos.map(r => r.banco))]) {
     const r0 = D.cartola_cargos.find(r => r.banco === k);
@@ -289,20 +407,55 @@
       return {ok: res.map(r => `${r.card.titular} ${r.card.tipo.toLowerCase()} (${r.tx.length} movimientos${r.card.cuadra ? "" : ", NO cuadra con el facturado"})`), errs};
     },
     async clasificacion(file) {
-      const rows = await parseClasificacion(file);
+      const {rows, centros} = await parseClasificacion(file);
       rows.forEach(r => r.card = cardOfClasif(r, D.cards));
-      IMP.clasificacion = {rows, archivo: file.name, cuando: stamp()}; saveImp();
-      return {ok: [`${rows.length} filas (${rows.filter(r => !r.card).length} sin tarjeta reconocida)`], errs: []};
+      IMP.clasificacion = {rows, archivo: file.name, cuando: stamp()};
+      const nc = Object.keys(centros).length;
+      if (nc) IMP.centros = {map: centros, archivo: file.name, cuando: stamp()};
+      saveImp();
+      return {ok: [`${rows.length} filas (${rows.filter(r => !r.card).length} sin tarjeta reconocida)` + (nc ? ` y ${nc} centros de costo` : "")], errs: []};
+    },
+    async centros(file) {
+      const map = centrosDe(await readBook(file)), n = Object.keys(map).length;
+      if (!n) throw new Error(file.name + ": no encontré centros de costo (hoja Params con códigos XX-YYY y su nombre)");
+      IMP.centros = {map, archivo: file.name, cuando: stamp()}; saveImp();
+      return {ok: [`${n} centros de costo`], errs: []};
     },
     async cartola(file, banco) {
-      const rows = await parseCartola(file, banco);
+      const rows = await parseCartola(file, banco), ok = [`${rows.length} cargos de ${BANCOS[banco].nombre} (${rows.excluidos} movimientos excluidos por no ser gasto: pagos de tarjeta, proveedores, traspasos, sueldos, inversiones)`];
       IMP.cartola = IMP.cartola || {bancos: {}};
-      IMP.cartola.bancos[banco] = {rows, archivo: file.name}; IMP.cartola.cuando = stamp(); saveImp();
-      return {ok: [`${rows.length} cargos de ${BANCOS[banco].nombre} (${rows.excluidos} movimientos excluidos por no ser gasto: pagos de tarjeta, proveedores, traspasos, sueldos, inversiones)`], errs: []};
+      IMP.cartola.bancos[banco] = {rows, archivo: file.name}; IMP.cartola.cuando = stamp();
+      // la misma cartola trae los pagos de tarjeta de esa cuenta corriente
+      if (CUENTA_TC[banco]) { const pg = await parsePagos(file, banco); if (pg.length) { IMP.pagos = IMP.pagos || {}; IMP.pagos[banco] = {rows: pg, archivo: file.name, cuando: stamp()}; ok.push(`${pg.length} pagos de tarjeta`); } }
+      saveImp();
+      return {ok, errs: []};
+    },
+    async pagos(file, banco) {
+      const rows = await parsePagos(file, banco);
+      if (!rows.length) throw new Error(file.name + ": no encontré pagos de tarjeta de crédito en esta cartola de " + BANCOS[banco].nombre);
+      IMP.pagos = IMP.pagos || {}; IMP.pagos[banco] = {rows, archivo: file.name, cuando: stamp()}; saveImp();
+      return {ok: [`${rows.length} pagos de tarjeta de ${BANCOS[banco].nombre}`], errs: []};
+    },
+    async movilidad(file, kind) {
+      const rows = await parseMovilidad(file, kind);
+      IMP.movilidad = IMP.movilidad || {}; IMP.movilidad[kind] = {rows, archivo: file.name, cuando: stamp()}; saveImp();
+      return {ok: [`${rows.length} viajes de ${kind === "UBER" ? "Uber" : "Cabify"}`], errs: []};
+    },
+    async mayor(file) {
+      const {mayor, plan} = await parseMayor(file);
+      IMP.mayor = {mayor, plan, archivo: file.name, cuando: stamp()}; saveImp();
+      const mov = Object.entries(mayor).map(([c, m]) => `${c}: ${m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length} movimientos del mes`);
+      return {ok: [mov.join(", ") + ` · ${Object.keys(plan).length} cuentas en el plan`], errs: []};
     },
     async libro(file) { const rows = await parseLibro(file); IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`], errs: []}; },
     async rendiciones(file) { const rows = await parseRendiciones(file); IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} rendiciones`], errs: []}; },
-    quitar(fuente) { delete IMP[fuente]; saveImp(); },
-    _parsers: {parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion}
+    // "pagos:BCHILE" o "movilidad:UBER" quitan solo ese banco o esa fuente
+    quitar(fuente) {
+      const [k, sub] = fuente.split(":");
+      if (sub) { if (IMP[k]) { delete IMP[k][sub]; if (!Object.keys(IMP[k]).length) delete IMP[k]; } }
+      else delete IMP[k];
+      saveImp();
+    },
+    _parsers: {parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion, parsePagos, parseMovilidad, parseMayor}
   };
 })();

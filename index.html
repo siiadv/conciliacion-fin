@@ -625,7 +625,7 @@ function vResumen() {
   const ok = all.filter(([, r]) => r.status === "ok"), pend = all.filter(([, r]) => r.status === "pend");
   const pm = pagosModel(), cm = concilModel();
   const pctOk = Math.round(100 * ok.length / all.length);
-  let h = `<h2>Resumen ${esc(D.periodo_label)}</h2><p class="sub">Estados de cuenta de ${D.cards.filter(k => !k.virtual).length} tarjetas, cartolas, rendiciones, libro de compra y mayor. Datos leídos el ${esc(D.generado.replace("T", " "))}.</p>
+  let h = `<h2>Resumen ${esc(D.periodo_label)}</h2><p class="sub">Estados de cuenta de ${D.cards.filter(k => !k.virtual).length} tarjetas, cartolas, rendiciones, libro de compra y mayor. ${D.vacio ? (Object.keys(D.fuente || {}).length ? "Datos importados en Archivos del mes." : "Aún no se importan archivos de este mes.") : "Datos leídos el " + esc(D.generado.replace("T", " ")) + "."}</p>
   <div class="kpis">
    <div class="kpi"><div class="l">Cargos resueltos</div><div class="v">${ok.length} / ${all.length}</div><div class="bar"><i style="width:${pctOk}%"></i></div></div>
    <div class="kpi"><div class="l">Pendientes de clasificar</div><div class="v ${pend.length ? "warn" : "ok"}">${pend.length}</div><div class="s">${clp(pend.reduce((a, [, r]) => a + r.amt, 0))}</div></div>
@@ -833,8 +833,10 @@ function tarjetasEsperadas() {
 }
 function cargaModel() {
   const A = D.archivos || {}, F = D.fuente || {};
-  const orig = f => !F[f] || F[f] === "carpeta" ? "Carpeta del mes" : "Importado " + F[f];
-  const row = (o) => ({imp: null, quitar: null, origen: "Carpeta del mes", ...o, estado: o.estado || (o.n ? "ok" : "falta")});
+  const orig = f => F[f] ? "Importado " + F[f] : "Datos precargados";
+  const row = (o) => ({imp: null, quitar: null, origen: "", ...o, estado: o.estado || (o.n ? "ok" : "falta")});
+  // fila con botón Importar/Reemplazar; "quitar importación" solo si lo cargado vino de una importación
+  const imp = (f, o) => row({imp: f, quitar: F[f] ? f : null, origen: orig(f), ...o});
   const R = [];
   // 1. estados de cuenta, uno por tarjeta esperada
   const esp = tarjetasEsperadas();
@@ -847,29 +849,40 @@ function cargaModel() {
     R.push(row({grupo: "Estados de cuenta TC", fuente: `${t.titular} · ${t.banco === "BCHILE" ? "BChile" : "Scotia"} ${t.tipo === "NACIONAL" ? "Nacional" : "Internacional"} ·${t.last4}`,
       archivo: k ? k.archivo : "", n: nTx, unidad: "movimientos", estado, nota, origen: k ? orig("tc") : "", imp: "tc", quitarTarjeta: k ? null : id}));
   }
-  R.push(row({grupo: "Estados de cuenta TC", fuente: "Clasificación TC (Excel del banco)", archivo: A.clasificacion, n: D.clasificacion.length, unidad: "filas", origen: orig("clasificacion"), imp: "clasificacion", quitar: F.clasificacion !== "carpeta" && "clasificacion",
+  // sin tarjetas conocidas (primer mes) o para sumar una tarjeta nueva: se pueden elegir varios PDF a la vez
+  R.push(row({grupo: "Estados de cuenta TC", fuente: Object.keys(esp).length ? "Otra tarjeta (EC en PDF)" : "Estados de cuenta en PDF, uno por tarjeta", archivo: "", n: 0, unidad: "",
+    estado: Object.keys(esp).length ? "opt" : "falta", opcional: !!Object.keys(esp).length, imp: "tc", nota: "Puedes elegir varios PDF a la vez (Banco de Chile y Scotiabank, nacional e internacional)"}));
+  R.push(imp("clasificacion", {grupo: "Estados de cuenta TC", fuente: "Clasificación TC (Excel del banco)", archivo: A.clasificacion, n: D.clasificacion.length, unidad: "filas",
     estado: !D.clasificacion.length ? "falta" : D.clasificacion.some(r => !r.card) ? "rev" : "ok", nota: D.clasificacion.some(r => !r.card) ? D.clasificacion.filter(r => !r.card).length + " filas sin tarjeta reconocida" : ""}));
   // 2. cartolas
   const pagBanco = b => D.pagos.filter(p => p.banco === b);
   for (const b of ["BCHILE", "SCOTIA"]) { const ps = pagBanco(b);
-    R.push(row({grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · pagos de tarjeta", archivo: ps[0] ? ps[0].archivo : "", n: ps.length, unidad: "pagos de TC",
-      estado: ps.length ? "ok" : "falta", nota: ps.length ? "" : "Sin pagos de tarjeta leídos para este banco"})); }
+    R.push(imp("pagos:" + b, {grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · pagos de tarjeta", archivo: A["pagos:" + b] || (ps[0] ? ps[0].archivo : ""), n: ps.length, unidad: "pagos de TC",
+      nota: ps.length ? "" : "Importa la cartola de la cuenta corriente " + (b === "BCHILE" ? "(PDF del Banco de Chile)" : "(Excel de Scotiabank)") + "; se leen solo los pagos de tarjeta"})); }
   const cc = D.cartola_cargos.length;
-  R.push(row({grupo: "Cartolas bancarias", fuente: "Cargos de cartola (débito y comisiones)", archivo: A.cartola, n: cc, unidad: "cargos", origen: orig("cartola"), imp: "cartola", quitar: F.cartola !== "carpeta" && "cartola"}));
+  R.push(imp("cartola", {grupo: "Cartolas bancarias", fuente: "Cargos de cartola (débito y comisiones)", archivo: A.cartola, n: cc, unidad: "cargos", nota: "Elige el banco arriba. Si es la cuenta corriente de Banco de Chile o Scotiabank, también se leen sus pagos de tarjeta"}));
   // 3. respaldos para conciliar cargos
   const lib = D.libro_compra.filter(x => !x.mes_anterior).length;
-  R.push(row({grupo: "Respaldos de los cargos", fuente: "Libro de compra", archivo: A.libro, n: lib, unidad: "documentos", origen: orig("libro"), imp: "libro", quitar: F.libro !== "carpeta" && "libro"}));
-  R.push(row({grupo: "Respaldos de los cargos", fuente: "Rendiciones", archivo: A.rendiciones, n: D.rendiciones.length, unidad: "rendiciones", origen: orig("rendiciones"), imp: "rendiciones", quitar: F.rendiciones !== "carpeta" && "rendiciones"}));
-  for (const f of ["CABIFY", "UBER"]) { const n = D.movilidad.filter(m => m.fuente === f).length;
-    R.push(row({grupo: "Respaldos de los cargos", fuente: f === "CABIFY" ? "Viajes Cabify" : "Viajes Uber", archivo: "", n, unidad: "viajes", nota: n ? "" : "No llegó el archivo de " + (f === "CABIFY" ? "Cabify" : "Uber")})); }
+  R.push(imp("libro", {grupo: "Respaldos de los cargos", fuente: "Libro de compra", archivo: A.libro, n: lib, unidad: "documentos"}));
+  R.push(imp("rendiciones", {grupo: "Respaldos de los cargos", fuente: "Rendiciones", archivo: A.rendiciones, n: D.rendiciones.filter(r => !r.mes_anterior).length, unidad: "rendiciones"}));
+  for (const f of ["CABIFY", "UBER"]) { const n = D.movilidad.filter(m => m.fuente === f && !m.mes_anterior).length, nom = f === "CABIFY" ? "Cabify" : "Uber";
+    R.push(imp("movilidad:" + f, {grupo: "Respaldos de los cargos", fuente: "Viajes " + nom, archivo: A["movilidad:" + f] || "", n, unidad: "viajes", nota: n ? "" : `Importa el Excel "${nom} clasificado" del mes`})); }
   // 4. contabilidad
-  for (const [cta, m] of Object.entries(D.mayor)) { const n = m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length;
-    R.push(row({grupo: "Contabilidad", fuente: `Mayor ${cta} ${m.nombre}`, archivo: "", n, unidad: "movimientos del mes", estado: m.lineas.length ? (n ? "ok" : "rev") : "falta", nota: m.lineas.length && !n ? "El mayor no trae movimientos de " + D.periodo_label : ""})); }
-  R.push(row({grupo: "Contabilidad", fuente: "Plan de cuentas", archivo: "", n: Object.keys(D.plan_cuentas || {}).length, unidad: "cuentas"}));
+  const mayores = Object.entries(D.mayor);
+  if (!mayores.length) R.push(imp("mayor", {grupo: "Contabilidad", fuente: "Mayor de las cuentas de tarjeta (2-1-01-14 y 2-1-01-17)", archivo: "", n: 0, unidad: "movimientos del mes",
+    nota: "Importa el mayor anual de Softland (AAAAfull.xlsx): se toman las cuentas de tarjeta hasta fin de mes y el plan de cuentas"}));
+  mayores.forEach(([cta, m], i) => { const n = m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length;
+    R.push(imp("mayor", {grupo: "Contabilidad", fuente: `Mayor ${cta} ${m.nombre}`, archivo: A.mayor || "", n, unidad: "movimientos del mes", quitar: i === 0 && F.mayor ? "mayor" : null,
+      estado: m.lineas.length ? (n ? "ok" : "rev") : "falta", nota: m.lineas.length && !n ? "El mayor no trae movimientos de " + D.periodo_label : !m.lineas.length ? "El mayor importado no trae esta cuenta" : ""})); });
+  const nPlan = Object.keys(D.plan_cuentas || {}).length, nCc = Object.keys(D.centros_costo || {}).length;
+  R.push(imp("mayor", {grupo: "Contabilidad", fuente: "Plan de cuentas", archivo: A.mayor || A.plan || "", n: nPlan, unidad: "cuentas", quitar: null,
+    origen: F.mayor ? orig("mayor") : F.plan_de ? "Del mayor importado en " + mesLabel(F.plan_de) : "Datos precargados", nota: nPlan ? "" : "Se llena al importar el mayor"}));
+  R.push(imp("centros", {grupo: "Contabilidad", fuente: "Centros de costo", archivo: A.centros || "", n: nCc, unidad: "centros",
+    origen: F.centros ? orig("centros") : F.centros_de ? "Importado en " + mesLabel(F.centros_de) : "Datos precargados", nota: nCc ? "" : "Vienen en la hoja Params de la clasificación TC: se cargan solos al importarla, o impórtalos aquí"}));
   // 5. mes siguiente (M+1): informativo, no bloquea el cierre de M
   const N = window.TC_NEXT, gN = "Mes siguiente · " + mesLabel(window.TC_MES_SIG) + " (apoyo para cerrar " + D.periodo_label + ")";
-  const na = (fuente, n, unidad, archivo, nota) => row({grupo: gN, fuente, archivo, n, unidad, estado: n ? "ok" : "na", origen: "Carpeta de " + mesLabel(window.TC_MES_SIG), nota});
-  if (!N) R.push(na("Datos del mes siguiente", 0, "", "", "Aún no hay datos extraídos de " + mesLabel(window.TC_MES_SIG) + ". Se suman solos cuando existan."));
+  const na = (fuente, n, unidad, archivo, nota) => row({grupo: gN, fuente, archivo, n, unidad, estado: n ? "ok" : "na", origen: (N && N.importado ? "Importado en " : "Datos de ") + mesLabel(window.TC_MES_SIG), nota, irMes: window.TC_MES_SIG});
+  if (!N) R.push(na("Datos del mes siguiente", 0, "", "", "Aún no hay archivos importados en " + mesLabel(window.TC_MES_SIG) + ". Cuando los importes en ese mes, se suman solos aquí."));
   else {
     R.push(na("Estados de cuenta TC", N.cards.length, "EC", (N.archivos && N.archivos.tc || []).join(", "), "EC emitidos el mes siguiente: pueden traer cargos de fines de " + D.periodo_label));
     R.push(na("Pagos de tarjeta en cartolas", N.pagos.length, "pagos de TC", [...new Set(N.pagos.map(p => p.archivo))].join(", "), "Pagos de los EC de " + D.periodo_label + " hechos el mes siguiente (ver Pagos)"));
@@ -881,8 +894,8 @@ function cargaModel() {
 function vCarga() {
   const R = cargaModel();
   const esSig = r => r.grupo.startsWith("Mes siguiente");
-  const RM = R.filter(r => !esSig(r)), n = e => RM.filter(r => r.estado === e).length, tot = RM.length, listos = n("ok");
-  const pill = r => r.estado === "ok" ? '<span class="tag t-ok">Cargado</span>' : r.estado === "rev" ? '<span class="tag t-pend">Revisar</span>' : r.estado === "na" ? '<span class="tag t-mute">Aún no llega</span>' : '<span class="tag t-bad">Falta</span>';
+  const RM = R.filter(r => !esSig(r) && !r.opcional), n = e => RM.filter(r => r.estado === e).length, tot = RM.length, listos = n("ok");
+  const pill = r => r.estado === "ok" ? '<span class="tag t-ok">Cargado</span>' : r.estado === "rev" ? '<span class="tag t-pend">Revisar</span>' : r.estado === "na" ? '<span class="tag t-mute">Aún no llega</span>' : r.estado === "opt" ? '<span class="tag t-mute">Opcional</span>' : '<span class="tag t-bad">Falta</span>';
   const meses = (() => { const t = new Set([...(window.TC_MESES || []), D.periodo]), h = new Date();
     for (let i = 0; i < 13; i++) { const d = new Date(h.getFullYear(), h.getMonth() - i, 1); t.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`); }
     return [...t].sort(); })();
@@ -890,9 +903,9 @@ function vCarga() {
     "Estados de cuenta TC": "Un estado de cuenta por tarjeta y la clasificación que envía el banco.",
     "Cartolas bancarias": "Pagos de tarjeta en las cuentas corrientes y cargos directos de la cartola.",
     "Respaldos de los cargos": "Documentos con que se concilia cada cargo.",
-    "Contabilidad": "Mayor de las cuentas de tarjeta y plan de cuentas.",
+    "Contabilidad": "Mayor de las cuentas de tarjeta, plan de cuentas y centros de costo.",
   };
-  let h = `<div class="page-h"><div><h2>Archivos del mes</h2><p class="sub">Primer paso del cierre: revisa qué llegó y qué falta antes de conciliar. Lo que importes aquí reemplaza al archivo de la carpeta ${esc(D.carpeta)} y queda guardado en este navegador.</p></div>
+  let h = `<div class="page-h"><div><h2>Archivos del mes</h2><p class="sub">Primer paso del cierre: revisa qué llegó y qué falta antes de conciliar. Cada fuente tiene su botón Importar; lo que importes reemplaza lo anterior de esa fuente y queda guardado con el avance del mes.</p></div>
    <div class="mes-sel"><label for="selMes">Mes a procesar</label><select id="selMes">${meses.map(m => `<option value="${m}" ${m === D.periodo ? "selected" : ""}>${esc(mesLabel(m))}</option>`).join("")}</select>
     <div class="small muted">${window.TC_NEXT ? "Con apoyo de " + esc(mesLabel(window.TC_MES_SIG)) + " (M+1)" : "Sin datos de " + esc(mesLabel(window.TC_MES_SIG)) + " (M+1) aún"}</div></div></div>
   <div class="kpis">
@@ -904,23 +917,24 @@ function vCarga() {
   ${IMPLOG ? `<div class="note implog">${esc(IMPLOG)}</div>` : ""}`;
   const grupos = [...new Set(R.map(r => r.grupo))];
   for (const g of grupos) {
-    const rows = R.filter(r => r.grupo === g), sig = esSig(rows[0]);
+    const todas = R.filter(r => r.grupo === g), rows = todas.filter(r => !r.opcional), sig = esSig(todas[0]);
     const ok = rows.filter(r => r.estado === "ok").length, fal = rows.filter(r => r.estado === "falta").length, rev = rows.filter(r => r.estado === "rev").length;
     const resumen = sig ? `<span class="tag t-mute">${ok} de ${rows.length} disponibles</span>`
       : `${fal ? `<span class="tag t-bad">${fal} falta${fal > 1 ? "n" : ""}</span>` : ""}${rev ? `<span class="tag t-pend">${rev} por revisar</span>` : ""}${!fal && !rev ? '<span class="tag t-ok">Completo</span>' : ""}<span class="cnt-txt">${ok} de ${rows.length} cargados</span>`;
-    const extra = g === "Cartolas bancarias" ? `<div class="hdr-ctl"><label for="impBanco">Banco al importar cargos</label><select id="impBanco">${Object.entries(IMPORTADORES.BANCOS).map(([k, b]) => `<option value="${k}">${esc(b.nombre)}</option>`).join("")}</select></div>` : "";
+    const extra = g === "Cartolas bancarias" ? `<div class="hdr-ctl"><label for="impBanco">Banco al importar cargos</label><select id="impBanco" title="Banco de la cartola al importar los cargos">${Object.entries(IMPORTADORES.BANCOS).map(([k, b]) => `<option value="${k}">${esc(b.nombre)}</option>`).join("")}</select></div>` : "";
     h += `<section class="card grp ${sig ? "grp-sig" : ""}"><div class="card-h"><div><h3>${esc(sig ? "Mes siguiente · " + mesLabel(window.TC_MES_SIG) : g)}</h3>
       <div class="hint">${esc(sig ? "Solo apoyo para cerrar " + D.periodo_label + ": EC emitidos, pagos y facturas que llegan el mes siguiente. No bloquea el cierre." : DESC[g] || "")}</div></div>
       <div class="hdr-r">${extra}<div class="resumen-g">${resumen}</div></div></div>
      <table class="tcarga"><colgroup><col style="width:34%"><col style="width:30%"><col style="width:13%"><col style="width:10%"><col style="width:13%"></colgroup>
      <tr><th>Fuente</th><th>Archivo</th><th class="n">Registros</th><th>Estado</th><th></th></tr>`;
-    for (const r of rows) {
+    for (const r of todas) {
       h += `<tr class="st-${r.estado}"><td><b class="fu">${esc(r.fuente)}</b>${r.nota ? `<div class="small ${r.estado === "ok" || r.estado === "na" ? "muted" : "warn"}">${esc(r.nota)}</div>` : ""}</td>
        <td class="small">${r.archivo ? `<div class="file">${esc(r.archivo)}</div><div class="muted">${esc(r.origen)}</div>` : `<span class="muted">${r.estado === "falta" || r.estado === "na" ? "Sin archivo" : esc(r.origen)}</span>`}</td>
        <td class="n">${r.n ? `<b class="num">${r.n.toLocaleString("es-CL")}</b><div class="small muted">${r.unidad}</div>` : '<span class="muted">—</span>'}</td>
        <td>${pill(r)}</td>
-       <td class="n">${r.imp ? `<button class="sm ${r.estado === "falta" ? "pri" : ""}" data-imp="${r.imp}">${r.estado === "falta" ? "Importar…" : "Reemplazar…"}</button>` : `<span class="small muted">${sig ? "" : "desde la carpeta"}</span>`}
-        ${r.quitar ? `<div><button class="lnk" data-quitar="${r.quitar}">volver a la carpeta</button></div>` : ""}
+       <td class="n">${r.imp ? `<button class="sm ${r.estado === "falta" ? "pri" : ""}" data-imp="${r.imp}">${r.estado === "falta" || r.estado === "opt" ? "Importar…" : "Reemplazar…"}</button>` : ""}
+        ${sig && r.irMes && r.estado !== "ok" ? `<button class="sm" data-irmes="${r.irMes}">Ir a ${esc(mesLabel(r.irMes))}</button>` : ""}
+        ${r.quitar ? `<div><button class="lnk" data-quitar="${r.quitar}">quitar importación</button></div>` : ""}
         ${r.quitarTarjeta ? `<div><button class="lnk" data-notarj="${r.quitarTarjeta}">no se espera este mes</button></div>` : ""}</td></tr>`;
     }
     h += `</table></section>`;
@@ -934,19 +948,22 @@ function cargaFaltan() { return cargaModel().filter(r => r.estado === "falta").l
 let IMPLOG = "";
 function bindImport() {
   const inp = $("#impFile"); if (!inp) return;
-  const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls"};
+  const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls",
+    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls", mayor: ".xlsx,.xls", centros: ".xlsx,.xls"};
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = () => {
-    const f = b.dataset.imp; inp.accept = ACCEPT[f]; inp.multiple = f === "tc"; inp.value = "";
+    const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc"; inp.value = "";
     inp.onchange = () => runImport(f, [...inp.files], f === "cartola" ? $("#impBanco").value : null);
     inp.click();
   });
-  document.querySelectorAll("[data-quitar]").forEach(b => b.onclick = () => { IMPORTADORES.quitar(b.dataset.quitar); sessionStorage.setItem("gastosTCprod:implog", "Se volvió a los datos de la carpeta."); location.reload(); });
+  document.querySelectorAll("[data-quitar]").forEach(b => b.onclick = () => { IMPORTADORES.quitar(b.dataset.quitar); sessionStorage.setItem("gastosTCprod:implog", "Se quitó lo importado de esa fuente."); location.reload(); });
+  document.querySelectorAll("[data-irmes]").forEach(b => b.onclick = () => { localStorage.setItem("gastosTCprod:mes", b.dataset.irmes); location.search = "?mes=" + b.dataset.irmes; });
 }
 async function runImport(f, files, banco) {
   if (!files.length) return;
   IMPLOG = "Leyendo " + files.map(x => x.name).join(", ") + "…"; render();
   try {
-    const r = f === "tc" ? await IMPORTADORES.tc(files) : f === "cartola" ? await IMPORTADORES.cartola(files[0], banco) : await IMPORTADORES[f](files[0]);
+    const [k, sub] = f.split(":");
+    const r = k === "tc" ? await IMPORTADORES.tc(files) : await IMPORTADORES[k](files[0], sub || banco);
     sessionStorage.setItem("gastosTCprod:implog", "Importado: " + r.ok.join("; ") + (r.errs.length ? "\nNo se pudo leer: " + r.errs.join("\n") : ""));
     location.reload();
   } catch (e) { IMPLOG = "Error: " + e.message; render(); }
@@ -1144,7 +1161,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") { OPEN = OPE
 IMPLOG = sessionStorage.getItem("gastosTCprod:implog") || ""; sessionStorage.removeItem("gastosTCprod:implog");
 VIEW = "carga"; // la carga de datos es el primer paso del cierre
 for (const k of D.cards) if (!S.cfg.cards[k.id]) S.cfg.cards[k.id] = {aux: "", rate: k.moneda === "USD" ? impliedRate(k) : 1, numDoc: (k.last4 || "") + D.periodo.slice(2, 4) + D.periodo.slice(5, 7)};
-$("#per").textContent = D.periodo_label + " · " + D.carpeta;
+$("#per").textContent = D.periodo_label;
 document.body.insertAdjacentHTML("beforeend", `<datalist id="dlCtas">${Object.entries(D.plan_cuentas).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</datalist><datalist id="dlCc">${Object.entries(D.centros_costo).filter(([k]) => !k.endsWith("-000")).map(([k, v]) => `<option value="${k}">${esc((ccInfo(k) || {}).area || "")} · ${esc(v)}</option>`).join("")}</datalist>`);
 render();
 </script>
