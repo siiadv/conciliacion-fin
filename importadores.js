@@ -394,35 +394,101 @@
     moneda: "CLP", kind: /SEGURO|MANTENCION|PLAN CTA/i.test(r.desc) ? "comision" : ["comision", "interes", "impuesto"].includes(kindOf(r.desc)) ? kindOf(r.desc) : "compra", src: "cartola", cart: r}));
 
   const stamp = () => new Date().toLocaleString("es-CL", {dateStyle: "short", timeStyle: "short"});
+
+  /* ---------- archivos repetidos: se comparan los datos leídos con todo lo ya importado (este mes y otros meses) ---------- */
+  const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+  const mesNom = m => { const [y, mm] = m.split("-").map(Number); return MESES[mm - 1] + " " + y; };
+  const LLAVE = {
+    tc: x => `${x.card}|${x.fecha}|${x.monto}|${x.ref || x.desc}`,
+    clasificacion: r => `${r.fecha}|${r.monto}|${r.desc}|${r.usuario}`,
+    cartola: r => `${r.fecha}|${r.monto}|${r.desc}|${r.doc ?? ""}`,
+    pagos: r => `${r.fecha}|${r.monto}|${r.desc}`,
+    libro: r => `${r.rut}|${r.folio}|${r.tipo_doc}`,
+    rendiciones: r => String(r.id),
+    movilidad: r => String(r.code)
+  };
+  // lo ya importado de un tipo: [{mes, destino, donde, archivo, cuando, rows}]
+  function importados(tipo) {
+    const out = [], PRE = "gastosTCprod:imports:";
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i); if (!k || !k.startsWith(PRE)) continue;
+      const mes = k.slice(PRE.length), I = mes === D.periodo ? IMP : leerImp(mes), x = I[tipo];
+      if (!x) continue;
+      if (tipo === "tc") for (const c of x.cards) out.push({mes, destino: c.id, donde: `la tarjeta de ${c.titular} (${c.tipo.toLowerCase()})`, archivo: c.archivo, cuando: x.cuando, rows: x.ec_tx.filter(t => t.card === c.id)});
+      else if (tipo === "cartola") for (const [b, y] of Object.entries(x.bancos || {})) out.push({mes, destino: b, donde: "los cargos de " + BANCOS[b].nombre, archivo: y.archivo, cuando: x.cuando, rows: y.rows});
+      else if (tipo === "pagos") for (const [b, y] of Object.entries(x)) out.push({mes, destino: b, donde: "los pagos de " + BANCOS[b].nombre, archivo: y.archivo, cuando: y.cuando, rows: y.rows});
+      else if (tipo === "movilidad") for (const [b, y] of Object.entries(x)) out.push({mes, destino: b, donde: "los viajes de " + (b === "UBER" ? "Uber" : "Cabify"), archivo: y.archivo, cuando: y.cuando, rows: y.rows});
+      else out.push({mes, destino: tipo, donde: "", archivo: x.archivo, cuando: x.cuando, rows: x.rows || []});
+    }
+    return out;
+  }
+  // avisos si los datos nuevos ya están cargados: idénticos a lo de esta misma fuente, o (en más de la mitad) en otra fuente u otro mes
+  function repetido(tipo, rows, destino) {
+    const f = LLAVE[tipo], nuevas = new Set(rows.map(f)), avisos = [];
+    if (!nuevas.size) return avisos;
+    for (const o of importados(tipo)) {
+      const viejas = new Set(o.rows.map(f)); let n = 0;
+      for (const k of nuevas) if (viejas.has(k)) n++;
+      if (!n) continue;
+      const ref = `archivo "${o.archivo}", importado ${o.cuando}`;
+      if (o.mes === D.periodo && o.destino === destino) {
+        if (n === nuevas.size && viejas.size === nuevas.size) avisos.push(`Los datos son idénticos a lo que ya está cargado (${ref}). Importarlo otra vez no cambia nada.`);
+      } else if (n / nuevas.size >= 0.5) {
+        avisos.push(`${n === nuevas.size ? "Todos los" : n + " de " + nuevas.size} registros ya están importados en ${o.mes === D.periodo ? "este mes" : mesNom(o.mes)}${o.donde ? ", en " + o.donde : ""} (${ref}).` +
+          (o.mes !== D.periodo ? ` ¿Estás en el mes correcto? Estás cargando ${mesNom(D.periodo)}.` : o.destino !== destino ? " Revisa que elegiste la fuente o el banco correcto." : ""));
+      }
+    }
+    return avisos;
+  }
+  const igual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // pide confirmación; si el usuario cancela, no se guarda nada
+  function confirmar(avisos) {
+    avisos = [...new Set(avisos)];
+    if (!avisos.length) return [];
+    if (!window.confirm("Parece un archivo repetido.\n\n" + avisos.map(a => "• " + a).join("\n\n") + "\n\n¿Importarlo de todas formas?")) {
+      const e = new Error("Importación cancelada: el archivo parecía repetido. " + avisos.join(" ")); e.cancelado = true; throw e;
+    }
+    return ["Aviso aceptado: " + avisos.join(" ")];
+  }
   window.IMPORTADORES = {
     BANCOS,
     async tc(files) {
       const res = [], errs = [];
       for (const f of files) { try { res.push(await parseEC(f)); } catch (e) { errs.push(e.message); } }
       if (!res.length) throw new Error(errs.join("\n"));
+      const av = [], vistos = new Map();
+      for (const r of res) {
+        if (vistos.has(r.card.id)) av.push(`Elegiste dos estados de cuenta de la misma tarjeta (${r.card.titular}, ${r.card.tipo.toLowerCase()}): "${vistos.get(r.card.id)}" y "${r.card.archivo}". Queda solo el último.`);
+        vistos.set(r.card.id, r.card.archivo);
+        av.push(...repetido("tc", r.tx, r.card.id).map(a => `${r.card.archivo}: ${a}`));
+      }
+      const aceptado = confirmar(av);
       const prev = IMP.tc || {cards: [], ec_tx: []};
       const ids = new Set(res.map(r => r.card.id));
       IMP.tc = {cards: prev.cards.filter(c => !ids.has(c.id)).concat(res.map(r => r.card)), ec_tx: prev.ec_tx.filter(x => !ids.has(x.card)).concat(...res.map(r => r.tx)), cuando: stamp()};
       saveImp();
-      return {ok: res.map(r => `${r.card.titular} ${r.card.tipo.toLowerCase()} (${r.tx.length} movimientos${r.card.cuadra ? "" : ", NO cuadra con el facturado"})`), errs};
+      return {ok: res.map(r => `${r.card.titular} ${r.card.tipo.toLowerCase()} (${r.tx.length} movimientos${r.card.cuadra ? "" : ", NO cuadra con el facturado"})`).concat(aceptado), errs};
     },
     async clasificacion(file) {
       const {rows, centros} = await parseClasificacion(file);
       rows.forEach(r => r.card = cardOfClasif(r, D.cards));
+      const aceptado = confirmar(repetido("clasificacion", rows, "clasificacion"));
       IMP.clasificacion = {rows, archivo: file.name, cuando: stamp()};
       const nc = Object.keys(centros).length;
       if (nc) IMP.centros = {map: centros, archivo: file.name, cuando: stamp()};
       saveImp();
-      return {ok: [`${rows.length} filas (${rows.filter(r => !r.card).length} sin tarjeta reconocida)` + (nc ? ` y ${nc} centros de costo` : "")], errs: []};
+      return {ok: [`${rows.length} filas (${rows.filter(r => !r.card).length} sin tarjeta reconocida)` + (nc ? ` y ${nc} centros de costo` : "")].concat(aceptado), errs: []};
     },
     async centros(file) {
       const map = centrosDe(await readBook(file)), n = Object.keys(map).length;
       if (!n) throw new Error(file.name + ": no encontré centros de costo (hoja Params con códigos XX-YYY y su nombre)");
+      const aceptado = confirmar(IMP.centros && igual(IMP.centros.map, map) ? [`Los centros de costo son idénticos a los ya cargados (archivo "${IMP.centros.archivo}", importado ${IMP.centros.cuando}).`] : []);
       IMP.centros = {map, archivo: file.name, cuando: stamp()}; saveImp();
-      return {ok: [`${n} centros de costo`], errs: []};
+      return {ok: [`${n} centros de costo`].concat(aceptado), errs: []};
     },
     async cartola(file, banco) {
       const rows = await parseCartola(file, banco), ok = [`${rows.length} cargos de ${BANCOS[banco].nombre} (${rows.excluidos} movimientos excluidos por no ser gasto: pagos de tarjeta, proveedores, traspasos, sueldos, inversiones)`];
+      ok.push(...confirmar(repetido("cartola", rows, banco)));
       IMP.cartola = IMP.cartola || {bancos: {}};
       IMP.cartola.bancos[banco] = {rows, archivo: file.name}; IMP.cartola.cuando = stamp();
       // la misma cartola trae los pagos de tarjeta de esa cuenta corriente
@@ -433,22 +499,27 @@
     async pagos(file, banco) {
       const rows = await parsePagos(file, banco);
       if (!rows.length) throw new Error(file.name + ": no encontré pagos de tarjeta de crédito en esta cartola de " + BANCOS[banco].nombre);
+      const aceptado = confirmar(repetido("pagos", rows, banco));
       IMP.pagos = IMP.pagos || {}; IMP.pagos[banco] = {rows, archivo: file.name, cuando: stamp()}; saveImp();
-      return {ok: [`${rows.length} pagos de tarjeta de ${BANCOS[banco].nombre}`], errs: []};
+      return {ok: [`${rows.length} pagos de tarjeta de ${BANCOS[banco].nombre}`].concat(aceptado), errs: []};
     },
     async movilidad(file, kind) {
       const rows = await parseMovilidad(file, kind);
+      const aceptado = confirmar(repetido("movilidad", rows, kind));
       IMP.movilidad = IMP.movilidad || {}; IMP.movilidad[kind] = {rows, archivo: file.name, cuando: stamp()}; saveImp();
-      return {ok: [`${rows.length} viajes de ${kind === "UBER" ? "Uber" : "Cabify"}`], errs: []};
+      return {ok: [`${rows.length} viajes de ${kind === "UBER" ? "Uber" : "Cabify"}`].concat(aceptado), errs: []};
     },
     async mayor(file) {
       const {mayor, plan} = await parseMayor(file);
+      const aceptado = confirmar(IMP.mayor && igual(IMP.mayor.mayor, mayor) && igual(IMP.mayor.plan, plan) ? [`El mayor es idéntico al ya cargado para ${mesNom(D.periodo)} (archivo "${IMP.mayor.archivo}", importado ${IMP.mayor.cuando}). Importarlo otra vez no cambia nada.`] : []);
       IMP.mayor = {mayor, plan, archivo: file.name, cuando: stamp()}; saveImp();
       const mov = Object.entries(mayor).map(([c, m]) => `${c}: ${m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length} movimientos del mes`);
-      return {ok: [mov.join(", ") + ` · ${Object.keys(plan).length} cuentas en el plan`], errs: []};
+      return {ok: [mov.join(", ") + ` · ${Object.keys(plan).length} cuentas en el plan`].concat(aceptado), errs: []};
     },
-    async libro(file) { const rows = await parseLibro(file); IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`], errs: []}; },
-    async rendiciones(file) { const rows = await parseRendiciones(file); IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} rendiciones`], errs: []}; },
+    async libro(file) { const rows = await parseLibro(file), aceptado = confirmar(repetido("libro", rows, "libro"));
+      IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`].concat(aceptado), errs: []}; },
+    async rendiciones(file) { const rows = await parseRendiciones(file), aceptado = confirmar(repetido("rendiciones", rows, "rendiciones"));
+      IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} rendiciones`].concat(aceptado), errs: []}; },
     // "pagos:BCHILE" o "movilidad:UBER" quitan solo ese banco o esa fuente
     quitar(fuente) {
       const [k, sub] = fuente.split(":");

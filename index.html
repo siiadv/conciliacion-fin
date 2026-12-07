@@ -966,7 +966,7 @@ async function runImport(f, files, banco) {
     const r = k === "tc" ? await IMPORTADORES.tc(files) : await IMPORTADORES[k](files[0], sub || banco);
     sessionStorage.setItem("gastosTCprod:implog", "Importado: " + r.ok.join("; ") + (r.errs.length ? "\nNo se pudo leer: " + r.errs.join("\n") : ""));
     location.reload();
-  } catch (e) { IMPLOG = "Error: " + e.message; render(); }
+  } catch (e) { IMPLOG = (e.cancelado ? "" : "Error: ") + e.message; render(); }
 }
 
 /* ---------- panel lateral de un cargo ---------- */
