@@ -1,6 +1,6 @@
 -- =====================================================================
 -- Gastos con tarjeta · esquema propuesto para Supabase (Postgres)
--- Borrador para revisar: no se ha ejecutado en ninguna base.
+-- FASE 2 (modelo relacional, aún no usado por la app). Para empezar, ejecuta supabase_fase1.sql.
 -- Convenciones: periodo = 'AAAA-MM' · montos en numeric · moneda 'CLP' | 'USD'
 -- Cada fila importada guarda la carga (archivo) de la que vino: reemplazar un archivo = borrar sus filas y volver a insertar.
 -- =====================================================================

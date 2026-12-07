@@ -30,3 +30,17 @@ Importante al usarla localmente
 - Si borras los datos de navegación del navegador, se pierde lo que no hayas descargado.
 - Importar PDF y Excel desde la app y las tipografías requieren internet. Sin conexión, la app abre igual, pero no importa archivos.
 - El avance de esta versión se guarda aparte del de la versión de pruebas (carpeta "Gastos TC").
+
+En internet (Vercel + Supabase)
+1. Supabase → SQL Editor: ejecuta supabase_fase1.sql una vez.
+2. Supabase → Authentication → Users → Add user: crea el usuario de cada persona (correo y contraseña, marcando Auto Confirm).
+   Recomendado: Authentication → Sign In / Providers → desactivar "Allow new users to sign up".
+3. Supabase → SQL Editor: autoriza cada correo:
+   insert into public.usuarios_autorizados (email, nombre) values ('nombre@siigroup.cl', 'Nombre');
+4. Vercel → proyecto → Settings → Environment Variables: agrega
+   SUPABASE_URL       (Supabase → Project Settings → API → Project URL)
+   SUPABASE_ANON_KEY  (Supabase → Project Settings → API → anon / publishable key)
+   y vuelve a desplegar (Deployments → Redeploy).
+5. Al abrir la app en Vercel pide correo y contraseña. El avance y los archivos importados quedan en Supabase
+   y los ve todo el equipo autorizado. Abierta como archivo local, la app sigue guardando solo en ese navegador.
+Nunca subas las claves al repositorio: van solo en las variables de entorno de Vercel.
