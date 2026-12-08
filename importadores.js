@@ -307,6 +307,50 @@
     return out.map((p, i) => ({...p, id: `PAGO-${banco}-${String(i + 1).padStart(3, "0")}`, banco, cuenta_banco: B.cuenta, archivo: file.name}));
   }
 
+  /* ---------- pagos masivos de Scotiabank ----------
+     En la cartola de la cuenta corriente, "PROVEEDORES  20261113151742724" o "REMUNERACION 20261113100000420" es el cargo de una nómina;
+     "RECH PROVEEDO20261106163120382" devuelve lo rechazado de esa nómina. El detalle viene en el Excel "consulta-nomina-<número>.xls" de la web del banco. */
+  const MASIVO = /^(PROVEEDORES|REMUNERACION(?:ES)?)\s+(\d{12,20})/i, RECHAZO = /^RECH\s*\S*?(\d{12,20})/i;
+  async function parseMasivos(file) {
+    if (/\.pdf$/i.test(file.name)) return [];
+    const wb = await readBook(file), L = new Map();
+    for (const n of wb.SheetNames) for (const r of sheetRows(wb.Sheets[n])) {
+      if (!r) continue;
+      const di = r.findIndex(c => typeof c === "string" && (MASIVO.test(c.trim()) || RECHAZO.test(c.trim()))); if (di < 1) continue;
+      const d = String(r[di]).trim(), f = r[di - 1] ?? r[0];
+      const num = c => typeof c === "number" ? Math.abs(c) : String(c ?? "").trim() ? Math.abs(numCl(String(c).replace("-", ""))) : 0;
+      const cargo = num(r[di + 2]), abono = num(r[di + 3]);
+      let m = d.match(MASIVO);
+      if (m && cargo) { const x = L.get(m[2]) || {id: m[2], rech: 0}; Object.assign(x, {fecha: dmy(f), desc: d.replace(/\s+/g, " "), tipo: /^REMUN/i.test(m[1]) ? "Remuneraciones" : "Proveedores", monto: cargo}); L.set(m[2], x); }
+      else if ((m = d.match(RECHAZO)) && abono) { const x = L.get(m[1]) || {id: m[1], rech: 0}; x.rech += abono; L.set(m[1], x); }
+    }
+    return [...L.values()].filter(x => x.monto);
+  }
+  const MES3 = {ENE: 1, JAN: 1, FEB: 2, MAR: 3, ABR: 4, APR: 4, MAY: 5, JUN: 6, JUL: 7, AGO: 8, AUG: 8, SEP: 9, SET: 9, OCT: 10, NOV: 11, DIC: 12, DEC: 12};
+  const fechaTxt = v => { if (v instanceof Date || typeof v === "number") return dmy(v); const m = norm(v).match(/^(\d{1,2})\s+([A-Z]{3})[A-Z]*\.?,?\s+(\d{4})/);
+    return m && MES3[m[2]] ? `${m[3]}-${String(MES3[m[2]]).padStart(2, "0")}-${m[1].padStart(2, "0")}` : dmy(v); };
+  async function parseNomina(file) {
+    const wb = await readBook(file), rows = sheetRows(wb.Sheets[wb.SheetNames[0]]);
+    const campo = k => { for (const r of rows) { if (!r) continue; const i = r.findIndex(c => norm(c) === k); if (i >= 0) return r[i + 1]; } return null; };
+    const hi = rows.findIndex(r => r && r.some(c => norm(c) === "RUT") && r.some(c => norm(c) === "MONTO"));
+    if (hi < 0) throw new Error(file.name + ': no parece una nómina de pago masivo de Scotiabank (faltan las columnas Nombre, Rut y Monto). Descárgala desde "Consulta de nóminas" en la web del banco.');
+    const h = rows[hi].map(norm), col = (...ks) => h.findIndex(x => ks.includes(x));
+    const c = {n: col("NOMBRE"), rut: col("RUT"), medio: col("MEDIO DE PAGO"), banco: col("BANCO"), cta: col("CUENTA N°", "CUENTA N", "CUENTA"), est: col("ESTADO"), m: col("MONTO"), ds: col("DESCRIPCION DEL PAGO", "DESCRIPCION")};
+    const txt = (r, i) => i >= 0 ? String(r[i] ?? "").replace(/\s+/g, " ").trim() : "";
+    const pagos = [];
+    for (const r of rows.slice(hi + 1)) {
+      if (!r || !txt(r, c.rut)) continue;
+      pagos.push({nombre: txt(r, c.n), rut: txt(r, c.rut), medio: txt(r, c.medio), banco: txt(r, c.banco), cuenta: txt(r, c.cta), estado: txt(r, c.est),
+        monto: typeof r[c.m] === "number" ? r[c.m] : numCl(r[c.m]), desc: txt(r, c.ds)});
+    }
+    if (!pagos.length) throw new Error(file.name + ": la nómina no trae pagos");
+    const id = (file.name.match(/(\d{17,20})/) || [])[1] || null;
+    const conv = String(campo("CONVENIO") ?? "");
+    return {id, archivo: file.name, nombre: String(campo("NOMBRE NOMINA") ?? "").trim(), convenio: conv, tipo: /REMUNERA/i.test(conv) ? "Remuneraciones" : "Proveedores",
+      estado: String(campo("ESTADO") ?? "").trim(), fecha_pago: fechaTxt(campo("FECHA DE PAGO")), fecha_cargo: fechaTxt(campo("FECHA DE CARGO")),
+      pagos, total: pagos.reduce((a, p) => a + p.monto, 0), cuando: stamp()};
+  }
+
   // viajes de Cabify o Uber ("Cabify clasificado" / "Uber clasificado": hojas Consumption reports y PARAMS)
   // número con punto o coma decimal ("4718.00", "4.718,00", "13293")
   function numAny(v) {
@@ -439,6 +483,12 @@
   let IMP = {};
   try { IMP = JSON.parse(localStorage.getItem(IKEY) || "{}"); } catch (e) { IMP = {}; }
   const saveImp = () => localStorage.setItem(IKEY, JSON.stringify(IMP));
+  async function guardarMasivos(file, banco) {
+    if (banco !== "SCOTIA") return [];
+    const rows = await parseMasivos(file); if (!rows.length) return [];
+    IMP.masivos = IMP.masivos || {}; IMP.masivos[banco] = {rows, archivo: file.name, cuando: stamp()};
+    return [`${rows.length} pagos masivos (Proveedores y Remuneraciones): su detalle se importa en el asistente de pagos masivos`];
+  }
 
   // cargos de cartola precargados (débito Scotia) con el mismo formato que los importados
   D.cartola_cargos = (D.debito || []).filter(r => !PAGO_TC.test(r.desc) && !NO_GASTO.test(r.desc)).map(r => ({...r, banco: "SCOTIA_DEB", banco_nombre: BANCOS.SCOTIA_DEB.nombre, cuenta_banco: BANCOS.SCOTIA_DEB.cuenta}));
@@ -455,6 +505,10 @@
   // la clasificación TC del banco ya no se usa (se clasifica en la app): una importada antes se ignora
   // si la clasificación se importó antes que los EC, se vuelve a buscar la tarjeta de cada fila
   D.clasificacion.forEach(r => { if (!r.card) r.card = cardOfClasif(r, D.cards.filter(k => !k.virtual)); });
+  // pagos masivos de la cartola y sus nóminas
+  D.masivos = IMP.masivos && IMP.masivos.SCOTIA ? IMP.masivos.SCOTIA.rows : [];
+  D.nominas = Object.entries(IMP.nominas || {}).map(([k, n]) => ({...n, key: k}));
+  if (D.nominas.length) D.fuente.nominas = D.nominas.map(n => n.cuando).sort().slice(-1)[0];
   if (IMP.pagos) for (const [b, x] of Object.entries(IMP.pagos)) {
     D.pagos = D.pagos.filter(p => p.banco !== b).concat(x.rows); D.archivos["pagos:" + b] = x.archivo; D.fuente["pagos:" + b] = x.cuando;
   }
@@ -653,6 +707,7 @@
       IMP.cartola.bancos[banco] = {rows, archivo: file.name}; IMP.cartola.cuando = stamp();
       // la misma cartola trae los pagos de tarjeta de esa cuenta corriente
       if (CUENTA_TC[banco]) { const pg = await parsePagos(file, banco); if (pg.length) { IMP.pagos = IMP.pagos || {}; IMP.pagos[banco] = {rows: pg, archivo: file.name, cuando: stamp()}; ok.push(`${pg.length} pagos de tarjeta`); } }
+      ok.push(...await guardarMasivos(file, banco));
       saveImp();
       return {ok, errs: []};
     },
@@ -660,8 +715,9 @@
       const rows = await parsePagos(file, banco);
       if (!rows.length) throw new Error(file.name + ": no encontré pagos de tarjeta de crédito en esta cartola de " + BANCOS[banco].nombre);
       const aceptado = confirmar(repetido("pagos", rows, banco));
-      IMP.pagos = IMP.pagos || {}; IMP.pagos[banco] = {rows, archivo: file.name, cuando: stamp()}; saveImp();
-      return {ok: [`${rows.length} pagos de tarjeta de ${BANCOS[banco].nombre}`].concat(aceptado), errs: []};
+      IMP.pagos = IMP.pagos || {}; IMP.pagos[banco] = {rows, archivo: file.name, cuando: stamp()};
+      const mas = await guardarMasivos(file, banco); saveImp();
+      return {ok: [`${rows.length} pagos de tarjeta de ${BANCOS[banco].nombre}`].concat(mas, aceptado), errs: []};
     },
     async movilidad(file, kind) {
       const rows = await parseMovilidad(file, kind);
@@ -688,6 +744,19 @@
       IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`].concat(aceptado), errs: []}; },
     async rendiciones(file) { const rows = await parseRendiciones(file), aceptado = confirmar(repetido("rendiciones", rows, "rendiciones"));
       IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} rendiciones`].concat(aceptado), errs: []}; },
+    // nóminas de pago masivo (Excel "consulta-nomina" de Scotiabank): se pueden elegir varias; la misma nómina se reemplaza
+    async nominas(files) {
+      const ok = [], errs = [];
+      IMP.nominas = IMP.nominas || {};
+      for (const f of files) {
+        try { const n = await parseNomina(f), k = n.id || f.name, ya = !!IMP.nominas[k]; IMP.nominas[k] = n;
+          ok.push(`${n.nombre || f.name}: ${n.pagos.length} pago${n.pagos.length > 1 ? "s" : ""} por $${n.total.toLocaleString("es-CL")}${ya ? " (reemplaza la que ya estaba)" : ""}`); }
+        catch (e) { errs.push(e.message); }
+      }
+      if (!ok.length) throw new Error(errs.join("\n"));
+      saveImp();
+      return {ok, errs};
+    },
     // "pagos:BCHILE" o "movilidad:UBER" quitan solo ese banco o esa fuente
     quitar(fuente) {
       const [k, sub] = fuente.split(":");
@@ -695,6 +764,6 @@
       else delete IMP[k];
       saveImp();
     },
-    _parsers: {parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion, parsePagos, parseMovilidad, parseMayor, parsePlan}
+    _parsers: {parseMasivos, parseNomina, parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion, parsePagos, parseMovilidad, parseMayor, parsePlan}
   };
 })();

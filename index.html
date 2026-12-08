@@ -146,6 +146,13 @@ button:disabled{opacity:.5;cursor:default}
 .flag{font-size:12px;color:#b45309;margin-top:4px}
 .bulk{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 14px;border-radius:12px;display:none;gap:8px;align-items:center;z-index:8;box-shadow:var(--sh-lg);font-family:var(--inter)}
 .bulk.on{display:flex}
+.masivos-tog td{background:#f8fafc;border-top:0}
+.masivos-panel>td{background:#f8fafc;padding:4px 12px 14px}
+.masivos{background:#fff;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:12px;overflow-x:auto}
+.masivos table{table-layout:auto;min-width:720px}
+.masivos td,.masivos th{white-space:normal;word-break:normal}
+.masivos table{width:100%}
+.masivos-det>td{background:#f9fafb}
 .toast{position:fixed;top:18px;left:50%;transform:translate(-50%,-12px);background:#166534;color:#fff;padding:10px 18px;border-radius:10px;font-family:var(--inter);font-size:13px;font-weight:600;box-shadow:var(--sh-lg);z-index:50;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
 .toast.on{opacity:1;transform:translate(-50%,0)}
 .bulk input{width:120px}
@@ -652,6 +659,7 @@ const subId = k => "c-sub-" + k.replace(/[^a-z0-9]/gi, "_");
 function grupoCargo(c, r) { if (cardById[c.card].virtual) return "cart:" + c.card; return r.fuente === "Libro de compra" ? "libro" : r.fuente === "Rendición" ? "rend" : "tc"; }
 let VIEW = "resumen", TAB = "all", FILT = {card: "", fuente: "", q: ""}, SEL = new Set(), OPEN = null, OPENP = null;
 // Libro de compra: ver las facturas (por defecto) o los cargos vinculados; OPENF = factura abierta en el panel
+let MASOPEN = sessionStorage.getItem("gastosTCprod:masopen") === "1", MASEXP = new Set();
 let LV = {libro: "docs", rend: "docs"}, FT = "all", FQ = "", OPENF = null, SELD = new Set();
 
 function counts() {
@@ -936,7 +944,7 @@ function cargaModel() {
   // 2. cartolas
   const pagBanco = b => D.pagos.filter(p => p.banco === b);
   for (const b of ["BCHILE", "SCOTIA"]) { const ps = pagBanco(b);
-    R.push(imp("pagos:" + b, {grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · pagos de tarjeta", archivo: A["pagos:" + b] || (ps[0] ? ps[0].archivo : ""), n: ps.length, unidad: "pagos de TC",
+    R.push(imp("pagos:" + b, {grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · pagos de tarjeta", archivo: A["pagos:" + b] || (ps[0] ? ps[0].archivo : ""), n: ps.length, unidad: "pagos de TC", masivos: b === "SCOTIA",
       nota: ps.length ? "" : "Importa la cartola de la cuenta corriente " + (b === "BCHILE" ? "(PDF del Banco de Chile)" : "(Excel de Scotiabank)") + "; se leen solo los pagos de tarjeta"})); }
   const cc = D.cartola_cargos.length;
   R.push(imp("cartola", {grupo: "Cartolas bancarias", fuente: "Cargos de cartola (débito y comisiones)", archivo: A.cartola, n: cc, unidad: "cargos", nota: "Elige el banco arriba. Si es la cuenta corriente de Banco de Chile o Scotiabank, también se leen sus pagos de tarjeta"}));
@@ -1011,10 +1019,82 @@ function vCarga() {
         ${sig && r.irMes && r.estado !== "ok" ? `<button class="sm" data-irmes="${r.irMes}">Ir a ${esc(mesLabel(r.irMes))}</button>` : ""}
         ${r.quitar ? `<div><button class="lnk" data-quitar="${r.quitar}">quitar importación</button></div>` : ""}
         ${r.quitarTarjeta ? `<div><button class="lnk" data-notarj="${r.quitarTarjeta}">no se espera este mes</button></div>` : ""}</td></tr>`;
+      if (r.masivos) h += masivosFila();
     }
     h += `</table></section>`;
   }
   return h + `<input type="file" id="impFile" hidden>`;
+}
+/* ---------- asistente de pagos masivos (Scotiabank cuenta corriente) ----------
+   Cada línea PROVEEDORES / REMUNERACION de la cartola se calza con su nómina por el número (el Excel se llama consulta-nomina-<número>.xls)
+   o, si no, por el total y la fecha. Cada pago de la nómina se cruza con el libro de compra ("Factura 9678" + RUT) y con las rendiciones de reembolso. */
+const rutBase = s => String(s || "").replace(/[^0-9kK]/g, "").toUpperCase().replace(/^0+/, "");
+function masivosModel() {
+  const usadas = new Set(), cartola = (D.masivos || []).map(x => ({...x}));
+  for (const x of cartola) {
+    const n = D.nominas.find(n => !usadas.has(n) && n.id && (n.id.startsWith(x.id) || x.id.startsWith(n.id.slice(0, x.id.length))))
+      || D.nominas.find(n => !usadas.has(n) && [x.monto, x.monto - x.rech].some(m => Math.abs(n.total - m) < 1 || Math.abs(pagado(n) - m) < 1) && n.fecha_cargo && daysBetween(n.fecha_cargo, x.fecha) <= 3);
+    if (n) usadas.add(n);
+    x.nom = n || null;
+    x.estado = !n ? "falta" : [x.monto, x.monto - x.rech].some(m => Math.abs(pagado(n) - m) < 1 || Math.abs(n.total - m) < 1) ? "ok" : "dif";
+  }
+  return {cartola, sueltas: D.nominas.filter(n => !usadas.has(n))};
+}
+function pagado(n) { return n.pagos.filter(p => !/RECHAZ|NO PAGAD|DEVUEL/i.test(p.estado)).reduce((a, p) => a + p.monto, 0); }
+// documentos que quedan pagados por un pago de nómina: libro (por RUT + folio, o RUT + monto) y rendiciones de reembolso (por nombre y monto)
+let _NOMDOC = null, _NOMKEY = "";
+function NOMDOC() {
+  const key = D.nominas.length + ":" + D.libro_compra.length + ":" + D.rendiciones.length;
+  if (_NOMDOC && _NOMKEY === key) return _NOMDOC;
+  const libro = new Map(), rend = new Map(), pago = new Map();
+  const nomPal = s => norm(s).split(" ").filter(w => w.length > 2);
+  for (const n of D.nominas) for (const p of n.pagos) {
+    if (/RECHAZ|NO PAGAD|DEVUEL/i.test(p.estado)) continue;
+    const ref = {n, p}, rb = rutBase(p.rut), fol = (p.desc.match(/FACTURA\s*N?[°º.]?\s*(\d+)/i) || [])[1];
+    const docs = D.libro_compra.map((d, i) => ({d, i})).filter(({d, i}) => !libro.has(i) && rutBase(d.rut) === rb);
+    let hit = fol ? docs.filter(({d}) => String(d.folio).replace(/^0+/, "") === fol.replace(/^0+/, "")) : [];
+    if (!hit.length) { const m = docs.filter(({d}) => Math.abs(d.total - p.monto) < 1); if (m.length === 1) hit = m; }
+    if (hit.length) { hit.forEach(({i}) => libro.set(i, ref)); pago.set(p, hit.map(({d}) => `Factura ${d.folio} ${d.razon}`).join(", ")); continue; }
+    // reembolsos: rendiciones con reembolso de la misma persona que suman el monto (o una sola con el mismo monto)
+    const pal = nomPal(p.nombre);
+    const suyas = D.rendiciones.map((r, i) => ({r, i})).filter(({r, i}) => !rend.has(i) && DOCK.rend.reembolso(r) && (() => { const q = nomPal(r.persona); return q.length && q.filter(w => pal.includes(w)).length >= Math.min(2, q.length); })());
+    let rh = Math.abs(suyas.reduce((a, {r}) => a + (rendCLP(r) || 0), 0) - p.monto) < 1 ? suyas : suyas.filter(({r}) => Math.abs((rendCLP(r) || 0) - p.monto) < 1).slice(0, 1);
+    if (rh.length) { rh.forEach(({i}) => rend.set(i, ref)); pago.set(p, (rh.length > 1 ? "Rendiciones " : "Rendición ") + rh.map(({r}) => "ID " + r.id).join(", ")); }
+  }
+  _NOMKEY = key; return _NOMDOC = {libro, rend, pago};
+}
+const nomTxt = ref => ref ? `Nómina «${esc(ref.n.nombre || ref.n.archivo)}» · ${fdate(ref.n.fecha_cargo)} · ${esc(ref.p.nombre)} ${clp(ref.p.monto)}` : "";
+function masivosFila() {
+  const M = masivosModel(), n = M.cartola.length, falta = M.cartola.filter(x => x.estado === "falta").length, dif = M.cartola.filter(x => x.estado === "dif").length;
+  const res = !n && !D.nominas.length ? '<span class="tag t-mute">Sin pagos masivos</span>'
+    : `${falta ? `<span class="tag t-bad">${falta} sin nómina</span>` : ""}${dif ? `<span class="tag t-pend">${dif} con diferencia</span>` : ""}${n && !falta && !dif ? '<span class="tag t-ok">Todas con nómina</span>' : ""}`;
+  let h = `<tr class="masivos-tog"><td colspan="5"><button class="lnk" data-masopen>${MASOPEN ? "▾" : "▸"} Pagos masivos (Proveedores y Remuneraciones) · ${n} en la cartola · ${D.nominas.length} nómina${D.nominas.length === 1 ? "" : "s"} importada${D.nominas.length === 1 ? "" : "s"}</button> ${res}</td></tr>`;
+  if (!MASOPEN) return h;
+  const ND = NOMDOC();
+  h += `<tr class="masivos-panel"><td colspan="5"><div class="masivos">
+   <div class="card-h"><div><b>Asistente de pagos masivos</b><div class="hint">Las líneas PROVEEDORES y REMUNERACION de la cartola Scotiabank son nóminas de pago masivo.
+     Importa los Excel "consulta-nomina" que descargas de la web del banco (puedes elegir varios a la vez): la app los calza con la cartola por su número y muestra el detalle.
+     Las facturas del libro y las rendiciones de reembolso que se pagan en una nómina quedan conciliadas como "Pagada por nómina".</div></div>
+     <div><button class="sm pri" data-imp="nominas">Importar nóminas…</button></div></div>
+   ${!D.masivos.length ? '<div class="note">Aún no hay pagos masivos: importa la cartola de la cuenta corriente Scotiabank (Excel) en la fila de arriba.</div>' : ""}
+   <table class="small"><tr><th></th><th>Fecha</th><th>Línea de la cartola</th><th class="n">Cargo</th><th>Nómina</th><th class="n">Pagos</th><th class="n">Total nómina</th><th>Estado</th></tr>`;
+  const det = (x, nom) => `<tr class="masivos-det"><td></td><td colspan="7"><table class="small"><tr><th>Beneficiario</th><th>RUT</th><th>Banco</th><th>Descripción</th><th>Estado banco</th><th class="n">Monto</th><th>Concilia con</th></tr>${nom.pagos.map(p =>
+     `<tr><td>${esc(p.nombre)}</td><td>${esc(p.rut)}</td><td class="muted">${esc(p.banco)}</td><td>${esc(p.desc || "—")}</td><td>${esc(p.estado)}</td><td class="n">${clp(p.monto)}</td><td>${ND.pago.has(p) ? `<span class="tag t-ok">${esc(ND.pago.get(p))}</span>` : '<span class="muted">—</span>'}</td></tr>`).join("")}</table>
+     <div class="muted" style="margin-top:4px">${esc(nom.archivo)} · ${esc(nom.convenio)} · ${esc(nom.estado)}${x && x.rech ? ` · rechazado y devuelto en la cartola: ${clp(x.rech)}` : ""} · <button class="lnk" data-quitar="nominas:${esc(nom.key)}">quitar nómina</button></div></td></tr>`;
+  for (const x of M.cartola) {
+    const open = MASEXP.has(x.id), d = x.nom ? pagado(x.nom) - (x.monto - x.rech) : 0;
+    h += `<tr class="click" data-masexp="${esc(x.id)}"><td>${x.nom ? (open ? "▾" : "▸") : ""}</td><td class="d">${fdate(x.fecha)}</td><td>${esc(x.desc)}${x.rech ? `<div class="muted">rechazo devuelto ${clp(x.rech)}</div>` : ""}</td><td class="n">${clp(x.monto)}</td>
+      <td>${x.nom ? `${esc(x.nom.nombre || x.nom.archivo)}<div class="muted">${esc(x.nom.tipo)}</div>` : '<span class="muted">—</span>'}</td><td class="n">${x.nom ? x.nom.pagos.length : ""}</td><td class="n">${x.nom ? clp(x.nom.total) : ""}</td>
+      <td>${x.estado === "ok" ? '<span class="tag t-ok">Cuadra</span>' : x.estado === "dif" ? `<span class="tag t-pend">Diferencia ${clp(d)}</span>` : '<span class="tag t-bad">Falta nómina</span>'}</td></tr>`;
+    if (open && x.nom) h += det(x, x.nom);
+  }
+  if (M.sueltas.length) {
+    h += `<tr><td colspan="8"><b class="small">Nóminas importadas sin línea en la cartola de ${esc(D.periodo_label)}</b> <span class="muted small">(pueden ser de otro mes o de otra cuenta)</span></td></tr>`;
+    for (const nm of M.sueltas) { const open = MASEXP.has("n:" + nm.key);
+      h += `<tr class="click" data-masexp="n:${esc(nm.key)}"><td>${open ? "▾" : "▸"}</td><td class="d">${fdate(nm.fecha_cargo)}</td><td class="muted">${esc(nm.archivo)}</td><td></td><td>${esc(nm.nombre)}<div class="muted">${esc(nm.tipo)}</div></td><td class="n">${nm.pagos.length}</td><td class="n">${clp(nm.total)}</td><td><span class="tag t-mute">Sin cartola</span></td></tr>`;
+      if (open) h += det(null, nm); }
+  }
+  return h + `</table></div></td></tr>`;
 }
 function mesLabel(m) { if (!m) return ""; const [y, mm] = m.split("-").map(Number); return ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"][mm - 1] + " " + y; }
 function cargaFaltan() { return cargaModel().filter(r => r.estado === "falta").length; }
@@ -1024,9 +1104,9 @@ let IMPLOG = "";
 function bindImport() {
   const inp = $("#impFile"); if (!inp) return;
   const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls",
-    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv", params: ".xlsx,.xls"};
+    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv", params: ".xlsx,.xls", nominas: ".xls,.xlsx"};
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = () => {
-    const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc"; inp.value = "";
+    const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc" || f === "nominas"; inp.value = "";
     inp.onchange = () => runImport(f, [...inp.files], f === "cartola" ? $("#impBanco").value : null);
     inp.click();
   });
@@ -1043,7 +1123,7 @@ async function runImport(f, files, banco) {
   IMPLOG = "Leyendo " + files.map(x => x.name).join(", ") + "…"; render();
   try {
     const [k, sub] = f.split(":");
-    const r = k === "tc" ? await IMPORTADORES.tc(files) : await IMPORTADORES[k](files[0], sub || banco);
+    const r = k === "tc" || k === "nominas" ? await IMPORTADORES[k](files) : await IMPORTADORES[k](files[0], sub || banco);
     sessionStorage.setItem("gastosTCprod:implog", "Importado: " + r.ok.join("; ") + (r.errs.length ? "\nNo se pudo leer: " + r.errs.join("\n") : ""));
     sessionStorage.setItem("gastosTCprod:vista", VIEW);
     location.reload();
@@ -1158,13 +1238,13 @@ function docLinks(k) {
   }
   return m;
 }
-function docEstado(k, d, i, L) { return L.has(i) ? "con" : S.sinTC[DOCK[k].key(d, i)] || DOCK[k].reembolso(d) ? "notc" : "sin"; }
+function docEstado(k, d, i, L) { return L.has(i) ? "con" : NOMDOC()[k].has(i) ? "trf" : S.sinTC[DOCK[k].key(d, i)] || DOCK[k].reembolso(d) ? "notc" : "sin"; }
 function docsPend(k) { const L = docLinks(k); return DOCK[k].lista().filter((d, i) => !d.mes_anterior && docEstado(k, d, i, L) === "sin").length; }
 function docSwitch(k) {
   const n = docsPend(k), nc = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === k).length;
   return `<div class="tabs" style="margin-bottom:10px"><button data-lv="docs" class="${LV[k] === "docs" ? "on" : ""}">${DOCK[k].t}${n ? ` <span class="nb">${n}</span>` : ""}</button><button data-lv="cargos" class="${LV[k] === "cargos" ? "on" : ""}">Cargos vinculados (${nc})</button></div>`;
 }
-const TAGDOC = {con: '<span class="tag t-ok">Conciliada</span>', notc: '<span class="tag t-ok">Sin tarjeta</span>', sin: '<span class="tag t-pend">Pendiente</span>'};
+const TAGDOC = {trf: '<span class="tag t-ok">Pagada por nómina</span>', con: '<span class="tag t-ok">Conciliada</span>', notc: '<span class="tag t-ok">Sin tarjeta</span>', sin: '<span class="tag t-pend">Pendiente</span>'};
 function vDocs(k) {
   const K = DOCK[k], L = docLinks(k), docs = K.lista().map((d, i) => ({d, i, e: docEstado(k, d, i, L)}));
   const n = e => docs.filter(x => x.e === e).length;
@@ -1175,7 +1255,7 @@ function vDocs(k) {
     El número del menú son las ${K.us} pendientes del mes; las del mes anterior se muestran pero no suman.</p>
   ${K.lista().length ? "" : `<div class="note">Aún no se importan ${K.us} de ${esc(D.periodo_label)}. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>`}
   ${K.lista().length && !CHARGES.length ? `<div class="note">Para asociarlas hay que importar los estados de cuenta y las cartolas. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>` : ""}
-  <div class="tabs"><button data-ft="all" class="${FT === "all" ? "on" : ""}">Todas (${docs.length})</button><button data-ft="sin" class="${FT === "sin" ? "on" : ""}">Pendientes (${n("sin")})</button><button data-ft="con" class="${FT === "con" ? "on" : ""}">Con cargo (${n("con")})</button><button data-ft="notc" class="${FT === "notc" ? "on" : ""}">Sin tarjeta (${n("notc")})</button></div>
+  <div class="tabs"><button data-ft="all" class="${FT === "all" ? "on" : ""}">Todas (${docs.length})</button><button data-ft="sin" class="${FT === "sin" ? "on" : ""}">Pendientes (${n("sin")})</button><button data-ft="con" class="${FT === "con" ? "on" : ""}">Con cargo (${n("con")})</button><button data-ft="trf" class="${FT === "trf" ? "on" : ""}">Por nómina (${n("trf")})</button><button data-ft="notc" class="${FT === "notc" ? "on" : ""}">Sin tarjeta (${n("notc")})</button></div>
   <div class="toolbar"><input id="fQF" placeholder="Buscar" value="${esc(FQ)}" style="width:260px"><span class="muted small">${rows.length} ${K.us} · ${clp(rows.reduce((a, x) => a + (K.monto(x.d) || 0), 0))}</span>
     <button id="dSelNoTC" ${SELD.size ? "" : "hidden"}>Marcar ${SELD.size} como Sin tarjeta</button></div>
   <div class="card" style="padding:0;max-height:calc(100vh - 300px);overflow:auto"><table>
@@ -1185,7 +1265,7 @@ function vDocs(k) {
     h += `<tr class="click ${SELD.has(ky) ? "sel" : ""}" data-openf="${ky}"><td onclick="event.stopPropagation()">${e === "sin" ? `<input type="checkbox" data-seld="${ky}" ${SELD.has(ky) ? "checked" : ""}>` : ""}</td>
       <td class="d">${fdate(d.fecha)}</td><td>${esc(K.titulo(d))}<div class="small muted">${k === "libro" ? esc(d.rut || "") : ""}${d.mes_anterior ? " · mes anterior" : ""}</div></td>
       <td class="small">${k === "libro" ? esc((d.tipo_doc || "") + " " + d.folio) : esc(K.sub(d))}</td><td class="n">${clp(K.monto(d))}</td>
-      <td class="small">${l ? `${esc(l.c.desc)}<div class="muted">${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)}</div>` : e === "notc" ? `<span class="muted">${DOCK[k].reembolso(d) && !S.sinTC[K.key(d, i)] ? "Reembolso" : "Pagada sin tarjeta"}</span>` : '<span class="muted">—</span>'}</td>
+      <td class="small">${l ? `${esc(l.c.desc)}<div class="muted">${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)}</div>` : e === "trf" ? nomTxt(NOMDOC()[k].get(i)) : e === "notc" ? `<span class="muted">${DOCK[k].reembolso(d) && !S.sinTC[K.key(d, i)] ? "Reembolso" : "Pagada sin tarjeta"}</span>` : '<span class="muted">—</span>'}</td>
       <td>${TAGDOC[e]}${l ? `<div class="small muted">${l.manual ? "manual" : "automática"}</div>` : ""}</td></tr>`;
   }
   return h + `</table></div>`;
@@ -1201,7 +1281,8 @@ function openDoc(ky) {
    <div class="amt">${clp(monto)}</div></div>
   ${l ? `<div class="sec"><b>Cargo vinculado</b><div class="small" style="margin:6px 0">${esc(l.c.desc)} · ${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)} ${difTag(RES.get(l.c.id).amt, monto)}</div>
     <button id="fOpenC">Abrir el cargo</button> ${l.manual ? '<button id="fUnlink">Desvincular</button>' : '<span class="small muted">Vinculada automáticamente; para cambiarla, abre el cargo.</span>'}</div>` : ""}
-  ${!l ? `<div class="sec"><b>¿No se pagó con tarjeta?</b><div class="small muted" style="margin:4px 0 6px">Por ejemplo, una factura pagada por transferencia o una rendición reembolsada. Queda conciliada sin cargo.</div>
+  ${NOMDOC()[k].has(i) ? `<div class="sec"><b>Pagada por nómina de pago masivo</b><div class="small" style="margin:6px 0">${nomTxt(NOMDOC()[k].get(i))}</div></div>` : ""}
+  ${!l && !NOMDOC()[k].has(i) ? `<div class="sec"><b>¿No se pagó con tarjeta?</b><div class="small muted" style="margin:4px 0 6px">Por ejemplo, una factura pagada por transferencia o una rendición reembolsada. Queda conciliada sin cargo.</div>
     ${S.sinTC[key] ? '<button id="fSiTC">Quitar marca Sin tarjeta</button>' : K.reembolso(d) ? '<span class="small">Es un reembolso: ya cuenta como Sin tarjeta.</span>' : '<button id="fNoTC">Marcar como Sin tarjeta</button>'}</div>` : ""}
   <div class="sec"><b>${l ? "Cambiar a otro cargo" : "Asociar con un cargo"}</b> <span class="small muted">ordenados por cercanía al monto ${clp(monto)}</span>
    ${cands.length ? `<table class="small">${cands.map(({c, r}) => `<tr><td><input type="radio" name="fcar" value="${esc(c.id)}"></td><td>${esc(c.desc)}<div class="muted">${fdate(c.fecha)} · ${esc(cardLabel(cardById[c.card]))} · ${esc(r.fuente)}</div></td><td class="n">${clp(r.amt)}</td><td class="dt">${difTag(r.amt, monto)}</td></tr>`).join("")}</table>
@@ -1281,6 +1362,8 @@ function bind() {
   if ($("#dSelNoTC")) $("#dSelNoTC").onclick = () => { const n = SELD.size;
     for (const ky of SELD) { const [k, i] = ky.split(":"), d = DOCK[k].lista()[+i]; if (d) S.sinTC[DOCK[k].key(d, +i)] = true; }
     SELD.clear(); save(); listo(n + (n > 1 ? " marcadas" : " marcada") + " como Sin tarjeta"); };
+  m.querySelectorAll("[data-masopen]").forEach(b => b.onclick = () => { MASOPEN = !MASOPEN; sessionStorage.setItem("gastosTCprod:masopen", MASOPEN ? "1" : "0"); render(); });
+  m.querySelectorAll("[data-masexp]").forEach(tr => tr.onclick = ev => { if (ev.target.closest("button")) return; const k = tr.dataset.masexp; MASEXP.has(k) ? MASEXP.delete(k) : MASEXP.add(k); render(); });
   m.querySelectorAll("[data-lv]").forEach(b => b.onclick = () => { LV[SUB] = b.dataset.lv; OPEN = OPENF = null; SELD.clear(); render(); });
   m.querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { FT = b.dataset.ft; SELD.clear(); render(); });
   if ($("#fQF")) $("#fQF").oninput = debounce(e => { FQ = e.target.value; render(); $("#fQF").focus(); const v = $("#fQF").value; $("#fQF").setSelectionRange(v.length, v.length); }, 250);
