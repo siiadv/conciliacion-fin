@@ -146,6 +146,8 @@ button:disabled{opacity:.5;cursor:default}
 .flag{font-size:12px;color:#b45309;margin-top:4px}
 .bulk{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 14px;border-radius:12px;display:none;gap:8px;align-items:center;z-index:8;box-shadow:var(--sh-lg);font-family:var(--inter)}
 .bulk.on{display:flex}
+.toast{position:fixed;top:18px;left:50%;transform:translate(-50%,-12px);background:#166534;color:#fff;padding:10px 18px;border-radius:10px;font-family:var(--inter);font-size:13px;font-weight:600;box-shadow:var(--sh-lg);z-index:50;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
+.toast.on{opacity:1;transform:translate(-50%,0)}
 .bulk input{width:120px}
 .right{float:right}
 .ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:#b45309}
@@ -228,6 +230,7 @@ nav a,button,tr.click td{transition:background-color .12s,opacity .12s}
 <div class="veil" id="veil"></div>
 <aside class="drawer" id="drawer"></aside>
 <div class="bulk" id="bulk"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 "use strict";
@@ -1106,17 +1109,20 @@ function openDrawer(id) {
     if (!isCuenta(cuenta)) return alert("Ingresa una cuenta con formato 5-1-01-38");
     S.over[id] = {modo: "clasificar", cuenta, cc, glosa};
     if ($("#dRule").checked) S.rules[merchantKey(c.desc)] = {cuenta, cc, glosa};
-    save(); nextPending(id);
+    save(); listo("Cargo clasificado");
   };
-  if ($("#dReset")) $("#dReset").onclick = () => { delete S.over[id]; save(); render(); };
-  $("#dLinkLib").onclick = () => { const docs = [...dr.querySelectorAll("[data-lib]:checked")].map(e => +e.dataset.lib); if (!docs.length) return; S.over[id] = {modo: "libro", docs, glosa: c.desc}; save(); nextPending(id); };
-  $("#dLinkRend").onclick = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return; S.over[id] = {modo: "rendicion", id: e.value}; save(); nextPending(id); };
-  $("#dLinkMov").onclick = () => { const idx = [...dr.querySelectorAll("[data-mov]:checked")].map(e => +e.dataset.mov); if (!idx.length) return; S.over[id] = {modo: "movilidad", idx}; save(); nextPending(id); };
+  if ($("#dReset")) $("#dReset").onclick = () => { delete S.over[id]; save(); listo("Cargo vuelto a automático"); };
+  $("#dLinkLib").onclick = () => { const docs = [...dr.querySelectorAll("[data-lib]:checked")].map(e => +e.dataset.lib); if (!docs.length) return; S.over[id] = {modo: "libro", docs, glosa: c.desc}; save(); listo(docs.length > 1 ? "Facturas vinculadas al cargo" : "Factura vinculada al cargo"); };
+  $("#dLinkRend").onclick = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return; S.over[id] = {modo: "rendicion", id: e.value}; save(); listo("Rendición vinculada al cargo"); };
+  $("#dLinkMov").onclick = () => { const idx = [...dr.querySelectorAll("[data-mov]:checked")].map(e => +e.dataset.mov); if (!idx.length) return; S.over[id] = {modo: "movilidad", idx}; save(); listo(idx.length > 1 ? "Viajes vinculados al cargo" : "Viaje vinculado al cargo"); };
 }
-function nextPending(id) {
-  recompute();
-  if (TAB === "pend") { const rows = chargeRows(); OPEN = rows.length ? rows[0].id : null; }
+// tras conciliar: actualiza la lista, muestra un aviso 2 segundos y cierra el panel lateral
+let LISTO = null;
+function listo(msg) {
   render();
+  const t = $("#toast"); t.textContent = "✓ " + msg; t.classList.add("on");
+  clearTimeout(LISTO);
+  LISTO = setTimeout(() => { t.classList.remove("on"); OPEN = OPENP = OPENF = null; closeDrawer(); }, 2000);
 }
 /* ---------- Libro de compra: las facturas, con el cargo de tarjeta al que están vinculadas ---------- */
 function docLinks() {
@@ -1174,13 +1180,13 @@ function openFactura(i) {
   $("#dClose").onclick = () => { OPENF = null; closeDrawer(); };
   const quitar = () => { if (!l || !l.manual) return; const o = S.over[l.c.id]; o.docs = o.docs.filter(x => x !== i); if (!o.docs.length) delete S.over[l.c.id]; };
   if ($("#fOpenC")) $("#fOpenC").onclick = () => { OPENF = null; OPEN = l.c.id; openDrawer(OPEN); };
-  if ($("#fUnlink")) $("#fUnlink").onclick = () => { quitar(); save(); render(); };
+  if ($("#fUnlink")) $("#fUnlink").onclick = () => { quitar(); save(); listo("Factura desvinculada"); };
   if ($("#fLink")) $("#fLink").onclick = () => {
     const e = dr.querySelector("[name=fcar]:checked"); if (!e) return;
     const c = CHARGES.find(x => x.id === e.value), o = S.over[c.id];
     quitar();
     S.over[c.id] = o && o.modo === "libro" ? {...o, docs: [...new Set([...o.docs, i])]} : {modo: "libro", docs: [i], glosa: c.desc};
-    save(); render();
+    save(); listo("Factura vinculada al cargo");
   };
 }
 function closeDrawer() { $("#drawer").classList.remove("open"); $("#veil").classList.remove("on"); }
@@ -1222,10 +1228,9 @@ function openPago(id) {
     const e = dr.querySelector("[name=pEc]:checked"), m = dr.querySelector("[name=pMy]:checked");
     if (!e && !m) return alert("Marca la contrapartida del EC, la del mayor, o ambas");
     S.pagos[p.id] = {ec: e ? e.value : undefined, my: m ? m.value : undefined}; save();
-    const sig = pagosModel().rows.find(r => r.status !== "ok" && r.id !== p.id);
-    OPENP = sig ? sig.id : null; render();
+    listo("Pago conciliado");
   };
-  if ($("#pReset")) $("#pReset").onclick = () => { delete S.pagos[p.id]; save(); render(); };
+  if ($("#pReset")) $("#pReset").onclick = () => { delete S.pagos[p.id]; save(); listo("Conciliación del pago quitada"); };
 }
 
 /* ---------- eventos ---------- */
@@ -1234,13 +1239,14 @@ function bind() {
   m.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => { PT = b.dataset.pt; OPEN = OPENP = null; SEL.clear(); render(); });
   m.querySelectorAll(".subnav [data-sub]").forEach(b => b.onclick = () => { SUB = b.dataset.sub; FILT.fuente = ""; OPEN = null; SEL.clear(); render(); });
   m.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { TAB = b.dataset.tab; SEL.clear(); render(); });
-  m.querySelectorAll("[data-open]").forEach(tr => tr.onclick = () => { OPENP = OPENF = null; OPEN = tr.dataset.open; openDrawer(OPEN); });
-  m.querySelectorAll("[data-openf]").forEach(tr => tr.onclick = () => { OPEN = OPENP = null; OPENF = +tr.dataset.openf; openFactura(OPENF); });
+  const parar = () => { clearTimeout(LISTO); $("#toast").classList.remove("on"); };
+  m.querySelectorAll("[data-open]").forEach(tr => tr.onclick = () => { parar(); OPENP = OPENF = null; OPEN = tr.dataset.open; openDrawer(OPEN); });
+  m.querySelectorAll("[data-openf]").forEach(tr => tr.onclick = () => { parar(); OPEN = OPENP = null; OPENF = +tr.dataset.openf; openFactura(OPENF); });
   m.querySelectorAll("[data-lv]").forEach(b => b.onclick = () => { LV = b.dataset.lv; OPEN = OPENF = null; render(); });
   m.querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { FT = b.dataset.ft; render(); });
   if ($("#fQF")) $("#fQF").oninput = debounce(e => { FQ = e.target.value; render(); $("#fQF").focus(); const v = $("#fQF").value; $("#fQF").setSelectionRange(v.length, v.length); }, 250);
   m.querySelectorAll("[data-go]").forEach(tr => tr.onclick = () => { VIEW = tr.dataset.go; OPEN = OPENP = null; SEL.clear(); render(); });
-  m.querySelectorAll("[data-openp]").forEach(tr => tr.onclick = () => { OPEN = null; OPENP = tr.dataset.openp; openPago(OPENP); });
+  m.querySelectorAll("[data-openp]").forEach(tr => tr.onclick = () => { parar(); OPEN = null; OPENP = tr.dataset.openp; openPago(OPENP); });
   m.querySelectorAll("[data-go-card]").forEach(tr => tr.onclick = () => { const id = tr.dataset.goCard; VIEW = "pagos"; TAB = "all"; if (cardById[id].virtual) SUB = "cart:" + id; else { SUB = "tc"; PT = "cargos"; FILT.card = id; } render(); });
   if ($("#fCard")) $("#fCard").onchange = e => { FILT.card = e.target.value; render(); };
   if ($("#fFuente")) $("#fFuente").onchange = e => { FILT.fuente = e.target.value; render(); };
@@ -1271,7 +1277,7 @@ function bulkBar() {
   b.innerHTML = `<span>${SEL.size} seleccionados</span><input id="bCta" list="dlCtas" placeholder="Cuenta"><input id="bCc" list="dlCc" placeholder="CC"><input id="bGl" placeholder="Glosa (opcional)" style="width:180px"><button class="pri" id="bOk">Clasificar</button><button id="bX">Cancelar</button>`;
   b.classList.add("on");
   $("#bOk").onclick = () => { const cuenta = $("#bCta").value.trim(), cc = $("#bCc").value.trim(), g = $("#bGl").value.trim(); if (!isCuenta(cuenta)) return alert("Cuenta inválida");
-    for (const id of SEL) { const c = CHARGES.find(x => x.id === id); S.over[id] = {modo: "clasificar", cuenta, cc, glosa: g || c.desc}; } SEL.clear(); save(); render(); };
+    for (const id of SEL) { const c = CHARGES.find(x => x.id === id); S.over[id] = {modo: "clasificar", cuenta, cc, glosa: g || c.desc}; } const nb = SEL.size; SEL.clear(); save(); listo(nb + (nb > 1 ? " cargos clasificados" : " cargo clasificado")); };
   $("#bX").onclick = () => { SEL.clear(); render(); };
 }
 function exportXlsx() {
