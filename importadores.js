@@ -456,17 +456,23 @@
   async function parseMayor(file) {
     const wb = await readBook(file), rows = sheetRows(wb.Sheets[wb.SheetNames[0]]), hasta = finMes(D.periodo);
     const mayor = Object.fromEntries(Object.values(CUENTA_TC).map(c => [c, {lineas: [], saldo_inicial: null, nombre: ""}])), plan = {};
-    for (const r of rows.slice(1)) {
-      if (!r || !r[0]) continue;
-      const s0 = String(r[0]).trim(), code = s0.split(/\s+/)[0], nombre = s0.slice(code.length).replace(/\s+/g, " ").trim();
-      if (!/^\d/.test(code)) continue;
+    // dos formatos de Softland: "1-1-01-01 Caja" en la primera columna (sin encabezado útil), o con encabezado CUENTA | DESCRIPCION | FECHA | ... | DEBE | HABER | SALDO | DESCRIPCION
+    const hi = rows.findIndex(r => r && r.some(c => norm(c) === "CUENTA") && r.some(c => norm(c) === "DEBE"));
+    const H = hi >= 0 ? rows[hi].map(norm) : null, ix = (k, last) => H ? (last ? H.lastIndexOf(k) : H.indexOf(k)) : -1;
+    const C = H ? {cta: ix("CUENTA"), nom: ix("DESCRIPCION"), f: ix("FECHA"), comp: H.findIndex(x => x.includes("COMPROBANTE")), tipo: ix("TIPO"), aux: ix("AUXILIAR"),
+      td: ix("TIPO DOC."), nd: ix("NUMERO DOC"), debe: ix("DEBE"), haber: ix("HABER"), saldo: ix("SALDO"), glosa: ix("DESCRIPCION", true)}
+      : {cta: 0, nom: -1, f: 1, comp: 2, tipo: 3, aux: 7, td: 8, nd: 9, debe: 11, haber: 12, saldo: 13, glosa: 14};
+    for (const r of rows.slice(hi >= 0 ? hi + 1 : 1)) {
+      if (!r || !r[C.cta]) continue;
+      const s0 = String(r[C.cta]).trim(), code = s0.split(/\s+/)[0], nombre = (C.nom >= 0 ? String(r[C.nom] ?? "") : s0.slice(code.length)).replace(/\s+/g, " ").trim();
+      if (!/^\d+-\d/.test(code)) continue;
       if (!(code in plan)) plan[code] = nombre;
       const o = mayor[code]; if (!o) continue;
       o.nombre = nombre;
-      const f = dmy(r[1]), debe = Number(r[11]) || 0, haber = Number(r[12]) || 0, saldo = Number(r[13]) || 0;
+      const f = dmy(r[C.f]), debe = Number(r[C.debe]) || 0, haber = Number(r[C.haber]) || 0, saldo = Number(r[C.saldo]) || 0;
       if (o.saldo_inicial === null) o.saldo_inicial = saldo - debe + haber;
       if (f > hasta) continue;
-      o.lineas.push({fecha: f, comp: r[2], tipo: r[3], aux: r[7], tipo_doc: r[8], num_doc: r[9], debe, haber, saldo, glosa: r[14]});
+      o.lineas.push({fecha: f, comp: r[C.comp], tipo: r[C.tipo], aux: r[C.aux], tipo_doc: r[C.td], num_doc: r[C.nd], debe, haber, saldo, glosa: r[C.glosa]});
     }
     for (const o of Object.values(mayor)) if (o.saldo_inicial === null) o.saldo_inicial = 0;
     if (!Object.keys(plan).length) throw new Error(file.name + ": no parece un mayor de Softland (primera columna: código y nombre de la cuenta)");
