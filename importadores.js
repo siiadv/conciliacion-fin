@@ -272,7 +272,7 @@
       }
     }
     const total = rows.length;
-    if (todos) rows = rows.map(r => PAGO_TC.test(r.desc) ? {...r, mov: "pagotc"} : MASIVO.test(r.desc.trim()) ? {...r, mov: "masivo", masivo_id: r.desc.trim().match(MASIVO)[2]} : NO_GASTO.test(r.desc) || /IMPTO|IMPUESTO|ALTOVALOR|PAGO POR SWEB/i.test(r.desc) ? {...r, mov: "otro"} : r);
+    if (todos) rows = rows.map(r => PAGO_TC.test(r.desc) ? {...r, mov: "pagotc"} : MASIVO.test(r.desc.trim()) ? {...r, mov: "masivo", masivo_id: r.desc.trim().match(MASIVO)[2]} : NO_GASTO.test(r.desc) || /IMPTO|IMPUESTO|ALTOVALOR|PAGO POR SWEB|^TEF\b/i.test(r.desc) ? {...r, mov: "otro"} : r);
     else rows = rows.filter(r => !PAGO_TC.test(r.desc) && !NO_GASTO.test(r.desc)); // débito: pagos de tarjeta van en Pagos; el resto no es gasto
     rows.excluidos = total - rows.length;
     const out = rows.map(r => ({...r, banco: bancoKey, banco_nombre: B.nombre, cuenta_banco: B.cuenta, archivo: file.name}));

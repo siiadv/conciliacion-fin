@@ -281,7 +281,7 @@ function loadState() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
   s = s || {};
-  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {}; s.sinTC = s.sinTC || {};
+  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {}; s.sinTC = s.sinTC || {}; s.coment = s.coment || {};
   s.cfg = Object.assign(structuredClone(DEFAULT_CFG), s.cfg || {});
   for (const c of D.cards) s.cfg.cards[c.id] = Object.assign({}, DEFAULT_CFG.cards[c.id], s.cfg.cards[c.id] || {});
   return s;
@@ -454,11 +454,13 @@ function resolve(c) {
   const amt = clpOf(c);
   const o = S.over[c.id];
   const base = {flags: FLAGS.get(c.id) || [], amt};
+  const prop = c.src === "cartola" && tipoPropio(c);
+  if (prop) return {...base, status: "ok", via: "Regla bancaria", fuente: prop, propio: true, detalle: S.coment[c.id] || "", lines: []};
   if (o) {
     if (o.modo === "clasificar") return {...base, status: "ok", via: "Manual", fuente: "Clasificado", lines: [{cuenta: o.cuenta, cc: o.cc, glosa: o.glosa || c.desc, monto: amt}]};
     if (o.modo === "libro") { const docs = o.docs.map(i => D.libro_compra[i]); const s = docs.reduce((a, d) => a + d.total, 0);
       return {...base, status: "ok", via: "Manual", fuente: "Libro de compra", detalle: docs.map(d => d.razon + " F" + d.folio).join(", "), contra: s, contraTxt: docs.length + (docs.length > 1 ? " facturas" : " factura"), lines: libroLines(c, docs, amt - s, o.glosa)}; }
-    if (o.modo === "rendicion") { const r = o.idx != null && D.rendiciones[o.idx] && String(D.rendiciones[o.idx].id) === String(o.id) ? D.rendiciones[o.idx] : REND.get(String(o.id));
+    if (o.modo === "rendicion") { const r = o.manual ? o.manual : o.idx != null && D.rendiciones[o.idx] && String(D.rendiciones[o.idx].id) === String(o.id) ? D.rendiciones[o.idx] : REND.get(String(o.id));
       return {...base, status: "ok", via: "Manual", fuente: "Rendición", rend: r, detalle: "ID " + o.id + " " + (r ? r.persona + " · " + r.desc : ""), contra: rendCLP(r), contraTxt: "Rendición " + o.id, lines: [{cuenta: r.cuenta, cc: r.cc, glosa: ("Rend " + o.id + " " + r.desc).slice(0, 60), monto: amt}]}; }
     if (o.modo === "movilidad") { const ms = o.idx.map(i => D.movilidad[i]); return {...base, status: "ok", via: "Manual", fuente: ms[0].fuente === "UBER" ? "Uber" : "Cabify", contra: movCLP(ms), contraTxt: ms.length + (ms.length > 1 ? " viajes" : " viaje"), lines: movLines(c, ms, amt)}; }
   }
@@ -1134,6 +1136,9 @@ function masivosFila() {
    Cada "PAGO IMPTO TGR" de la cartola se calza con una combinación de finiquitos del MIDT que sume exacto el monto,
    ratificados (o terminados, si no hay ratificación) entre 30 días antes y 3 días después del pago. Se recorren los pagos por fecha. */
 const TGR_RX = /\bTGR\b/i;
+// traspasos entre cuentas propias (glosa con el RUT de la empresa o "TRANSF. A CTA.CTE") y pagos de Previred: solo llevan comentario
+const RUT_PROPIO = /\b76\.?107\.?191-2\b/, TRASPASO_RX = /^TRANSF\.? A CTA\.? ?CTE|^TRASPASO/i, PREVIRED_RX = /PREVIRED/i;
+function tipoPropio(c) { return PREVIRED_RX.test(c.desc) ? "Previred" : RUT_PROPIO.test(c.desc) || TRASPASO_RX.test(c.desc) ? "Traspaso entre cuentas propias" : ""; }
 let _TGRF = null, _TGRK = "";
 function TGRFIN() {
   const pagos = CHARGES.filter(c => c.src === "cartola" && c.kind === "movimiento" && TGR_RX.test(c.desc)).sort((a, b) => a.fecha.localeCompare(b.fecha) || b.monto - a.monto);
@@ -1217,10 +1222,13 @@ function openDrawer(id) {
   OPEN = id;
   const c = CHARGES.find(x => x.id === id); if (!c) return closeDrawer();
   const r = RES.get(id), k = cardById[c.card], cl = CLAS.get(id), o = S.over[id];
+  if (r.propio) return drawerPropio(c, r, k);
   const l0 = r.lines[0] || {};
-  const dt0 = r.fuente === "Rendición" ? "rend" : /Cabify|Uber/.test(r.fuente) ? "mov" : "libro";
+  const esDeb = c.card === "CART-SCOTIA_DEB";
+  const dt0 = r.fuente === "Rendición" || (esDeb && r.fuente !== "Libro de compra") ? "rend" : /Cabify|Uber/.test(r.fuente) ? "mov" : "libro";
+  const rendL = docLinks("rend");
   const libroC = D.libro_compra.map((d, i) => ({...d, i})).sort((a, b) => Math.abs(a.total - r.amt) - Math.abs(b.total - r.amt)).slice(0, 10);
-  const rendC = D.rendiciones.map((x, i) => ({...x, i})).filter(x => x.monto).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
+  const rendC = D.rendiciones.map((x, i) => ({...x, i})).filter(x => x.monto && (!rendL.has(x.i) || rendL.get(x.i).c.id === id)).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
   const movC = D.movilidad.map((m, i) => ({...m, i})).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
   let h = `<button class="right" id="dClose">Cerrar</button><h3>Detalle cargo ${estadoTag(r)}</h3>
   <div class="resumen"><div><div class="de">${esc(c.desc)}</div><div class="meta">Tarjeta: ${esc(cardLabel(k))}</div><div class="meta">Fecha: ${fdate(c.fecha)} · ref ${esc(c.ref || "—")}</div>
@@ -1246,7 +1254,12 @@ function openDrawer(id) {
    <div class="tabs" style="margin-top:6px"><button data-dt="libro" class="${dt0 === "libro" ? "on" : ""}">Libro de compra</button><button data-dt="rend" class="${dt0 === "rend" ? "on" : ""}">Rendiciones</button><button data-dt="mov" class="${dt0 === "mov" ? "on" : ""}">Cabify / Uber</button></div>
    <div data-dpane="libro" ${dt0 === "libro" ? "" : "hidden"}><table class="small">${libroC.map(d => `<tr><td><input type="checkbox" data-lib="${d.i}"></td><td>${esc(d.razon)}<div class="muted">F${esc(d.folio)} · ${fdate(d.fecha)} · ${esc(d.cuenta || "")} ${esc(d.cc || "")}${d.mes_anterior ? " · mes anterior" : ""}</div></td><td class="n">${clp(d.total)}</td><td class="dt">${difTag(r.amt, d.total)}</td></tr>`).join("")}</table>
     <div id="libSum"></div><button id="dLinkLib">Vincular facturas marcadas</button></div>
-   <div data-dpane="rend" ${dt0 === "rend" ? "" : "hidden"}><table class="small">${rendC.map(x => `<tr><td><input type="radio" name="rnd" value="${x.i}"></td><td>ID ${x.id} · ${esc(x.persona)}<div class="muted">${esc(x.desc)} · ${fdate(x.fecha)} · ${esc(x.medio || "")}</div></td><td class="n">${clp(x.monto)} ${x.divisa && x.divisa !== "CLP" ? esc(x.divisa) : ""}</td><td class="dt">${difTag(r.amt, rendCLP(x))}</td></tr>`).join("")}</table><div id="rendSum"></div><button id="dLinkRend">Vincular rendición</button></div>
+   <div data-dpane="rend" ${dt0 === "rend" ? "" : "hidden"}><table class="small">${rendC.map(x => `<tr><td><input type="radio" name="rnd" value="${x.i}"></td><td>ID ${x.id} · ${esc(x.persona)}<div class="muted">${esc(x.desc)} · ${fdate(x.fecha)} · ${esc(x.medio || "")}</div></td><td class="n">${clp(x.monto)} ${x.divisa && x.divisa !== "CLP" ? esc(x.divisa) : ""}</td><td class="dt">${difTag(r.amt, rendCLP(x))}</td></tr>`).join("")}</table>${rendC.length ? '<div id="rendSum"></div><button id="dLinkRend">Vincular rendición</button>' : esDeb ? `<div class="calce-vacio">No hay rendiciones disponibles para este cargo. Créala a mano: queda con ID 1.</div>
+    <div class="grid3" style="margin-top:8px"><label>Persona</label><input id="rmPer" style="grid-column:2 / 4" value="${esc(o && o.manual ? o.manual.persona : "")}">
+    <label>Descripción</label><input id="rmDesc" style="grid-column:2 / 4" value="${esc(o && o.manual ? o.manual.desc : c.desc)}">
+    <label>Cuenta</label><input id="rmCta" list="dlCtas" value="${esc(o && o.manual ? o.manual.cuenta : "")}"><div></div>
+    <label>Centro de costo</label><input id="rmCc" list="dlCc" value="${esc(o && o.manual ? o.manual.cc : "")}"><div></div></div>
+    <button class="pri" id="dRendMan" style="margin-top:8px">Crear rendición ID 1 por ${clp(r.amt)}</button>` : '<p class="small muted">No hay rendiciones disponibles: impórtalas en Archivos del mes.</p>'}</div>
    <div data-dpane="mov" ${dt0 === "mov" ? "" : "hidden"}><table class="small">${movC.map(m => `<tr><td><input type="checkbox" data-mov="${m.i}"></td><td>${esc(m.fuente)} · ${esc(m.persona)}<div class="muted">${esc(m.code)} · CC ${esc(m.cc || "—")}</div></td><td class="n">${money(m.monto, m.moneda === "CLP" ? "CLP" : "USD")} ${m.moneda !== "CLP" ? esc(m.moneda) : ""}</td><td class="dt">${difTag(r.amt, movCLP([m]))}</td></tr>`).join("")}</table><div id="movSum"></div><button id="dLinkMov">Vincular viajes marcados</button></div>
   </div>`;
   const dr = $("#drawer"); dr.innerHTML = h; dr.classList.add("open"); $("#veil").classList.add("on");
@@ -1270,7 +1283,14 @@ function openDrawer(id) {
   dr.querySelectorAll("[data-lib]").forEach(e => e.onchange = libSum);
   dr.querySelectorAll("[name=rnd]").forEach(e => e.onchange = rendSum);
   dr.querySelectorAll("[data-mov]").forEach(e => e.onchange = movSum);
-  libSum(); rendSum(); movSum();
+  libSum(); if ($("#rendSum")) rendSum(); movSum();
+  if ($("#dRendMan")) $("#dRendMan").onclick = () => {
+    const persona = $("#rmPer").value.trim(), desc = $("#rmDesc").value.trim(), cuenta = $("#rmCta").value.trim(), cc = $("#rmCc").value.trim();
+    if (!persona) return alert("Ingresa la persona que rindió");
+    if (!isCuenta(cuenta)) return alert("Ingresa una cuenta con formato 5-1-01-38");
+    S.over[id] = {modo: "rendicion", id: "1", manual: {id: "1", persona, desc: desc || c.desc, cuenta, cc, monto: r.amt, divisa: "CLP", fecha: c.fecha, manual: true}};
+    save(); listo("Rendición manual ID 1 creada y vinculada");
+  };
   // descripción a la derecha de cuenta y centro de costo, se actualiza al elegir o escribir
   const descCta = () => { const v = $("#dCta").value.trim(), d = D.plan_cuentas[v], e = $("#dCtaDesc");
     e.className = "desc" + (v && !d ? " bad" : ""); e.innerHTML = !v ? "" : d ? `<b>${esc(d)}</b>` : "Cuenta no está en el plan de cuentas"; };
@@ -1286,8 +1306,21 @@ function openDrawer(id) {
   };
   if ($("#dReset")) $("#dReset").onclick = () => { delete S.over[id]; save(); listo("Cargo vuelto a automático"); };
   $("#dLinkLib").onclick = () => { const docs = [...dr.querySelectorAll("[data-lib]:checked")].map(e => +e.dataset.lib); if (!docs.length) return; S.over[id] = {modo: "libro", docs, glosa: c.desc}; save(); listo(docs.length > 1 ? "Facturas vinculadas al cargo" : "Factura vinculada al cargo"); };
-  $("#dLinkRend").onclick = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return; S.over[id] = {modo: "rendicion", id: String(D.rendiciones[+e.value].id), idx: +e.value}; save(); listo("Rendición vinculada al cargo"); };
+  if ($("#dLinkRend")) $("#dLinkRend").onclick = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return; S.over[id] = {modo: "rendicion", id: String(D.rendiciones[+e.value].id), idx: +e.value}; save(); listo("Rendición vinculada al cargo"); };
   $("#dLinkMov").onclick = () => { const idx = [...dr.querySelectorAll("[data-mov]:checked")].map(e => +e.dataset.mov); if (!idx.length) return; S.over[id] = {modo: "movilidad", idx}; save(); listo(idx.length > 1 ? "Viajes vinculados al cargo" : "Viaje vinculado al cargo"); };
+}
+// traspaso entre cuentas propias o pago de Previred: queda conciliado; solo se le anota un comentario
+function drawerPropio(c, r, k) {
+  const dr = $("#drawer");
+  dr.innerHTML = `<button class="right" id="dClose">Cerrar</button><h3>Detalle cargo ${estadoTag(r)}</h3>
+  <div class="resumen"><div><div class="de">${esc(c.desc)}</div><div class="meta">Cuenta: ${esc(cardLabel(k))}</div><div class="meta">Fecha: ${fdate(c.fecha)} · ref ${esc(c.ref || "—")}</div>
+   <div class="meta muted">${esc(r.fuente)}</div></div><div class="amt">${clp(r.amt)}</div></div>
+  <div class="small muted" style="margin-top:6px">${r.fuente === "Previred" ? "Pago de cotizaciones previsionales por Previred" : "Traspaso entre cuentas propias de la empresa"}: no lleva asiento ni contrapartida en esta app. Puedes anotar un comentario.</div>
+  <div class="sec"><b>Comentario</b><textarea id="dCom" rows="4" style="width:100%;margin-top:6px">${esc(S.coment[c.id] || "")}</textarea>
+   <div style="margin-top:8px"><button class="pri" id="dSaveCom">Guardar comentario</button></div></div>`;
+  dr.classList.add("open"); $("#veil").classList.add("on");
+  $("#dClose").onclick = () => { OPEN = null; closeDrawer(); };
+  $("#dSaveCom").onclick = () => { const v = $("#dCom").value.trim(); if (v) S.coment[c.id] = v; else delete S.coment[c.id]; save(); listo(v ? "Comentario guardado" : "Comentario borrado"); };
 }
 // tras conciliar: actualiza la lista, muestra un aviso 2 segundos y cierra el panel lateral
 let LISTO = null;
@@ -1356,8 +1389,13 @@ function openDoc(ky) {
   OPENF = ky;
   const [k, si] = String(ky).split(":"), i = +si, K = DOCK[k], d = K && K.lista()[i]; if (!d) { OPENF = null; return closeDrawer(); }
   const L = docLinks(k), l = L.get(i), e = docEstado(k, d, i, L), key = K.key(d, i), monto = K.monto(d) || 0;
-  const cands = CHARGES.filter(c => c.monto > 0 && (!l || c.id !== l.c.id)).map(c => ({c, r: RES.get(c.id)}))
-    .sort((a, b) => Math.abs(a.r.amt - monto) - Math.abs(b.r.amt - monto) || (d.fecha ? daysBetween(a.c.fecha, d.fecha) - daysBetween(b.c.fecha, d.fecha) : 0)).slice(0, 12);
+  // un grupo por tipo de pago: tarjetas (estados de cuenta) y cada cartola; en cada uno, los cargos más cercanos al monto
+  const tipoPago = c => cardById[c.card] && cardById[c.card].virtual ? c.card : "TC";
+  const nomPago = t => t === "TC" ? "Tarjeta" : CART_NOM[t.replace(/^CART-/, "")] || cardLabel(cardById[t]);
+  const todos = CHARGES.filter(c => c.monto > 0 && (!l || c.id !== l.c.id) && !RES.get(c.id).propio).map(c => ({c, r: RES.get(c.id)}))
+    .sort((a, b) => Math.abs(a.r.amt - monto) - Math.abs(b.r.amt - monto) || (d.fecha ? daysBetween(a.c.fecha, d.fecha) - daysBetween(b.c.fecha, d.fecha) : 0));
+  const grupos = ["TC", ...new Set(CHARGES.map(tipoPago).filter(t => t !== "TC"))].map(t => ({t, n: nomPago(t), cs: todos.filter(x => tipoPago(x.c) === t).slice(0, 12)}));
+  const cands = todos.slice(0, 1), g0 = cands.length ? tipoPago(cands[0].c) : "TC";
   let h = `<button class="right" id="dClose">Cerrar</button><h3>${k === "libro" ? "Factura" : "Rendición"} ${TAGDOC[e]}</h3>
   <div class="resumen"><div><div class="de">${esc(K.titulo(d))}</div><div class="meta">${esc(K.sub(d))}</div><div class="meta">Fecha: ${fdate(d.fecha)}${d.mes_anterior ? " · mes anterior" : ""}</div></div>
    <div class="amt">${clp(monto)}</div></div>
@@ -1367,10 +1405,12 @@ function openDoc(ky) {
   ${!l && !NOMDOC()[k].has(i) ? `<div class="sec"><b>¿No se pagó con tarjeta?</b><div class="small muted" style="margin:4px 0 6px">Por ejemplo, una factura pagada por transferencia o una rendición reembolsada. Queda conciliada sin cargo.</div>
     ${S.sinTC[key] ? '<button id="fSiTC">Quitar marca Sin tarjeta</button>' : K.reembolso(d) ? '<span class="small">Es un reembolso: ya cuenta como Sin tarjeta.</span>' : '<button id="fNoTC">Marcar como Sin tarjeta</button>'}</div>` : ""}
   <div class="sec"><b>${l ? "Cambiar a otro cargo" : "Asociar con un cargo"}</b> <span class="small muted">ordenados por cercanía al monto ${clp(monto)}</span>
-   ${cands.length ? `<table class="small">${cands.map(({c, r}) => `<tr><td><input type="radio" name="fcar" value="${esc(c.id)}"></td><td>${esc(c.desc)}<div class="muted">${fdate(c.fecha)} · ${esc(cardLabel(cardById[c.card]))} · ${esc(r.fuente)}</div></td><td class="n">${clp(r.amt)}</td><td class="dt">${difTag(r.amt, monto)}</td></tr>`).join("")}</table>
+   ${cands.length ? `<div class="tabs" style="margin-top:6px">${grupos.map(g => `<button data-fg="${esc(g.t)}" class="${g.t === g0 ? "on" : ""}">${esc(g.n)} (${g.cs.length})</button>`).join("")}</div>
+   ${grupos.map(g => `<div data-fgp="${esc(g.t)}" ${g.t === g0 ? "" : "hidden"}>${g.cs.length ? `<table class="small">${g.cs.map(({c, r}) => `<tr><td><input type="radio" name="fcar" value="${esc(c.id)}"></td><td>${esc(c.desc)}<div class="muted">${fdate(c.fecha)} · ${esc(cardLabel(cardById[c.card]))} · ${esc(r.fuente)}</div></td><td class="n">${clp(r.amt)}</td><td class="dt">${difTag(r.amt, monto)}</td></tr>`).join("")}</table>` : `<p class="small muted">No hay cargos de ${esc(g.n)} este mes.</p>`}</div>`).join("")}
    <button class="pri" id="fLink" style="margin-top:8px">Vincular con el cargo marcado</button>
    ${k === "libro" ? '<div class="small muted" style="margin-top:6px">Si el cargo ya tenía facturas vinculadas a mano, esta se agrega a ellas.</div>' : ""}` : '<p class="small muted">No hay cargos este mes. Importa los estados de cuenta y las cartolas en Archivos del mes.</p>'}</div>`;
   const dr = $("#drawer"); dr.innerHTML = h; dr.classList.add("open"); $("#veil").classList.add("on");
+  dr.querySelectorAll("[data-fg]").forEach(b => b.onclick = () => { dr.querySelectorAll("[data-fg]").forEach(x => x.classList.toggle("on", x === b)); dr.querySelectorAll("[data-fgp]").forEach(p => p.hidden = p.dataset.fgp !== b.dataset.fg); });
   dr.querySelectorAll("tr").forEach(tr => { const r = tr.querySelector("input[type=radio]"); if (r) tr.onclick = ev => { if (ev.target !== r) r.checked = true; }; });
   $("#dClose").onclick = () => { OPENF = null; closeDrawer(); };
   const quitar = () => { if (!l || !l.manual) return; const o = S.over[l.c.id];
