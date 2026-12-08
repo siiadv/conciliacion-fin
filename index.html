@@ -228,9 +228,6 @@ nav a,button,tr.click td{transition:background-color .12s,opacity .12s}
   <a data-v="config">Tarjetas y reglas</a>
   <div class="foot">
     <div id="saved">Avance guardado en este navegador</div>
-    <button id="btnSave">Descargar avance</button>
-    <button id="btnLoad">Cargar avance</button>
-    <input type="file" id="fileLoad" accept=".json" hidden>
   </div>
 </nav>
 <main id="main"></main>
@@ -1567,9 +1564,6 @@ function exportXlsx() {
 $("#navPagos").outerHTML = subsDe("pagos").map(k => `<a data-v="pagos" data-sub="${esc(k)}" class="sm">${esc(SUBS[k].t)} <span class="cnt" id="${subId(k)}"></span></a>`).join("");
 document.querySelectorAll("nav a").forEach(a => a.onclick = () => { VIEW = a.dataset.v; if (a.dataset.sub) SUB = a.dataset.sub; if (VIEW === "cargos") TAB = "all"; OPEN = OPENP = OPENF = null; SEL.clear(); render(); });
 $("#veil").onclick = () => { OPEN = OPENP = OPENF = null; closeDrawer(); };
-$("#btnSave").onclick = () => download(`avance_gastos_tc_${D.periodo}.json`, JSON.stringify(S, null, 1), "application/json");
-$("#btnLoad").onclick = () => $("#fileLoad").click();
-$("#fileLoad").onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(t => { localStorage.setItem(KEY, t); S = loadState(); render(); }); };
 document.addEventListener("keydown", e => { if (e.key === "Escape") { OPEN = OPENP = OPENF = null; closeDrawer(); } });
 IMPLOG = sessionStorage.getItem("gastosTCprod:implog") || ""; sessionStorage.removeItem("gastosTCprod:implog");
 VIEW = sessionStorage.getItem("gastosTCprod:vista") || "carga"; // la carga de datos es el primer paso del cierre (o vuelve a donde se importó)

@@ -59,7 +59,7 @@ Cómo cargar un mes
 
 Importante al usarla localmente
 - El avance (clasificaciones, vínculos, conciliaciones) queda guardado en el navegador de este computador, separado por mes.
-  No se comparte con otros usuarios ni con otros computadores. Respáldalo con "Descargar avance" y recupéralo con "Cargar avance".
+  No se comparte con otros usuarios ni con otros computadores. En la versión en internet el avance se guarda en la nube (Supabase).
 - Si borras los datos de navegación del navegador, se pierde lo que no hayas descargado.
 - Importar PDF y Excel desde la app y las tipografías requieren internet. Sin conexión, la app abre igual, pero no importa archivos.
 - El avance de esta versión se guarda aparte del de la versión de pruebas (carpeta "Gastos TC").
