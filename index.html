@@ -151,6 +151,8 @@ button:disabled{opacity:.5;cursor:default}
 .masivos{background:#fff;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:12px;overflow-x:auto}
 .masivos table{table-layout:auto;min-width:720px}
 .masivos td,.masivos th{white-space:normal;word-break:normal}
+th.sortable{cursor:pointer;user-select:none}th.sortable:hover{color:var(--ink,#111)}
+th .sarr{display:inline-block;width:.8em;margin-left:3px;opacity:.35}th.s-asc .sarr,th.s-desc .sarr{opacity:1;color:var(--accent,#2563eb)}
 .masivos table{width:100%}
 .masivos-det>td{background:#f9fafb}
 .toast{position:fixed;top:18px;left:50%;transform:translate(-50%,-12px);background:#166534;color:#fff;padding:10px 18px;border-radius:10px;font-family:var(--inter);font-size:13px;font-weight:600;box-shadow:var(--sh-lg);z-index:50;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
@@ -1573,6 +1575,61 @@ sessionStorage.removeItem("gastosTCprod:vista");
 for (const k of D.cards) if (!S.cfg.cards[k.id]) S.cfg.cards[k.id] = {aux: "", rate: k.moneda === "USD" ? impliedRate(k) : 1, numDoc: (k.last4 || "") + D.periodo.slice(2, 4) + D.periodo.slice(5, 7)};
 $("#per").textContent = D.periodo_label;
 document.body.insertAdjacentHTML("beforeend", `<datalist id="dlCtas">${Object.entries(D.plan_cuentas).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</datalist><datalist id="dlCc">${Object.entries(D.centros_costo).filter(([k]) => !k.endsWith("-000")).map(([k, v]) => `<option value="${k}">${esc((ccInfo(k) || {}).area || "")} · ${esc(v)}</option>`).join("")}</datalist>`);
+/* ---------- orden por columna en todas las tablas: clic en el encabezado alterna normal → ascendente → descendente ----------
+   Montos y fechas se ordenan como número y fecha. El orden se recuerda por tabla (vista + encabezados) y se vuelve a aplicar al redibujar.
+   Filas de detalle (con colspan) acompañan a la fila anterior; las del final (totales) quedan al final. */
+const SORTS = new Map();
+function tablaKey(tb) { const h = [...tb.rows[0].cells].map(c => [...c.childNodes].filter(x => !(x.classList && x.classList.contains("sarr"))).map(x => x.textContent).join("").trim()).join("|"); return (tb.closest("#drawer") ? "drawer" : VIEW + ":" + SUB) + "|" + h; }
+function valorCelda(td) {
+  if (!td) return null;
+  if (td.dataset.sort != null) { const n = Number(td.dataset.sort); return isNaN(n) ? td.dataset.sort.toLowerCase() : n; }
+  const first = (td.firstChild && td.firstChild.nodeType === 1 && td.firstChild.matches("input") ? "" : (td.childNodes[0] || {}).textContent || "").trim() || td.textContent.trim();
+  const s = first.replace(/\s+/g, " ");
+  if (!s || s === "—" || s === "-") return null;
+  let m = s.match(/^(\d{2})-(\d{2})-(\d{2}|\d{4})(?!\d)/);
+  if (m) return Number((m[3].length === 2 ? "20" + m[3] : m[3]) + m[2] + m[1]);
+  m = s.match(/^(-)?\s*(?:US)?\$?\s*(-)?([\d.]+(?:,\d+)?)\s*(%|CLP|USD|EUR)?$/i);
+  if (m && /\d/.test(m[3])) return (m[1] || m[2] ? -1 : 1) * Number(m[3].replace(/\./g, "").replace(",", "."));
+  return s.toLowerCase();
+}
+function ordenarTabla(tb, col, dir) {
+  const head = tb.rows[0], body = head.parentNode, n = head.cells.length;
+  const all = [...tb.rows].slice(1).filter(r => r.parentNode === body);
+  all.forEach((r, i) => { if (r.dataset.oi == null) r.dataset.oi = i; });
+  const det = r => r.cells.length !== n || [...r.cells].some(c => c.colSpan > 1);
+  let fin = all.length; while (fin > 0 && det(all[fin - 1])) fin--;
+  const grupos = []; for (const r of all.slice(0, fin)) { if (det(r) && grupos.length) grupos[grupos.length - 1].push(r); else grupos.push([r]); }
+  const cmp = (a, b) => { if (!dir) return a[0].dataset.oi - b[0].dataset.oi;
+    const x = valorCelda(a[0].cells[col]), y = valorCelda(b[0].cells[col]);
+    if (x === null || y === null) return x === y ? a[0].dataset.oi - b[0].dataset.oi : x === null ? 1 : -1;
+    const r = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "es", {numeric: true});
+    return (r || a[0].dataset.oi - b[0].dataset.oi) * (dir === "asc" || !r ? 1 : -1); };
+  grupos.sort(cmp);
+  const tail = all.slice(fin);
+  for (const g of grupos) for (const r of g) body.appendChild(r);
+  for (const r of tail) body.appendChild(r);
+}
+function marcarTablas(root) {
+  for (const tb of root.querySelectorAll("table")) {
+    const head = tb.rows[0]; if (!head || !head.cells.length || head.cells[0].tagName !== "TH" || tb.rows.length < 3) continue;
+    const key = tablaKey(tb), st = SORTS.get(key);
+    [...head.cells].forEach((th, i) => {
+      if (th.querySelector("input,button,select") || !th.textContent.trim()) return;
+      th.classList.add("sortable"); th.classList.toggle("s-asc", !!st && st.col === i && st.dir === "asc"); th.classList.toggle("s-desc", !!st && st.col === i && st.dir === "desc");
+      if (!th.querySelector(".sarr")) th.insertAdjacentHTML("beforeend", '<span class="sarr"></span>');
+      const a = st && st.col === i ? (st.dir === "asc" ? "▲" : "▼") : "↕", sp = th.querySelector(".sarr"); if (sp.textContent !== a) sp.textContent = a;
+    });
+    if (st && st.dir && !tb.dataset.sorted) { ordenarTabla(tb, st.col, st.dir); tb.dataset.sorted = "1"; }
+  }
+}
+document.addEventListener("click", e => {
+  const th = e.target.closest("th.sortable"); if (!th || e.target.closest("input,button,select,a")) return;
+  const tb = th.closest("table"), key = tablaKey(tb), i = th.cellIndex, st = SORTS.get(key);
+  const dir = !st || st.col !== i ? "asc" : st.dir === "asc" ? "desc" : null;
+  if (dir) SORTS.set(key, {col: i, dir}); else SORTS.delete(key);
+  ordenarTabla(tb, i, dir); tb.dataset.sorted = "1"; marcarTablas(tb.parentNode);
+});
+new MutationObserver(() => { marcarTablas($("#main")); marcarTablas($("#drawer")); }).observe(document.body, {childList: true, subtree: true});
 render();
 </script>
 </body>
