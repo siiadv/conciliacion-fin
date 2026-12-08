@@ -50,6 +50,8 @@ Cómo cargar un mes
    con fecha del mes, que cuentan como pendientes, y las de los 3 meses anteriores y del mes siguiente, que solo sirven
    para conciliar. Una rendición conciliada en un mes aparece en los otros como "Conciliada en otro mes" y no se vuelve a usar.
    Si llega tarde una rendición de un mes aún abierto, vuelve a ese mes y sube de nuevo la base.
+   Las rendiciones manuales (ID 1) se guardan en el avance del mes junto a su cargo, no en la base: subir la base de nuevo
+   no las reemplaza ni las duplica. Aparecen en la lista de Rendiciones marcadas "(manual)".
 
 Importante al usarla localmente
 - El avance (clasificaciones, vínculos, conciliaciones) queda guardado en el navegador de este computador, separado por mes.

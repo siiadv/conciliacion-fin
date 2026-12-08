@@ -599,7 +599,7 @@ function difTag(origen, v) {
 let RES = new Map();
 function resolveMov(c) { const r = resolve(c), o = S.over[c.id]; if (c.kind === "movimiento" && !(o && o.modo === "clasificar")) r.lines = []; return r; }
 function recompute() { RES = new Map(CHARGES.map(c => { const r = resolveMov(c); if (r.status === "ok" && r.contra != null) r.calce = calce(r.amt, r.contra); return [c.id, r]; }));
-  const us = JSON.stringify([...docLinks("rend").keys()].map(i => keyRend(D.rendiciones[i])).sort());
+  const us = JSON.stringify([...docLinks("rend").keys()].filter(i => i < D.rendiciones.length).map(i => keyRend(D.rendiciones[i])).sort());
   if (us !== (localStorage.getItem(RUKEY + D.periodo) || "[]")) localStorage.setItem(RUKEY + D.periodo, us); }
 
 /* ---------- pagos ---------- */
@@ -1345,8 +1345,8 @@ const DOCK = {
   libro: {t: "Facturas del libro", u: "factura", us: "facturas", lista: () => D.libro_compra,
     key: (d, i) => "L:" + (d.rut || "") + ":" + (d.tipo_doc || "") + ":" + (d.folio || i), titulo: d => d.razon,
     sub: d => `RUT ${d.rut || "—"} · ${d.tipo_doc || "Doc"} ${d.folio}`, busca: d => [d.razon, d.rut, d.folio, d.total], monto: d => d.total, reembolso: () => false},
-  rend: {t: "Rendiciones", u: "rendición", us: "rendiciones", lista: () => D.rendiciones,
-    key: d => "R:" + d.id + ":" + (d.fecha || "") + ":" + d.monto, titulo: d => d.persona + " · ID " + d.id,
+  rend: {t: "Rendiciones", u: "rendición", us: "rendiciones", lista: () => D.rendiciones.concat(Object.values(S.over).filter(o => o.modo === "rendicion" && o.manual).map(o => o.manual)),
+    key: d => "R:" + d.id + ":" + (d.fecha || "") + ":" + d.monto, titulo: d => d.persona + " · ID " + d.id + (d.manual ? " (manual)" : ""),
     sub: d => `${d.desc || ""}${d.medio ? " · " + d.medio : ""}${d.divisa && d.divisa !== "CLP" ? " · " + d.divisa : ""}`, busca: d => [d.id, d.persona, d.desc, d.monto, d.medio], monto: d => rendCLP(d) || d.monto,
     reembolso: d => /REEMBOLSO/i.test(d.medio || "")}
 };
@@ -1413,7 +1413,8 @@ function openDoc(ky) {
   ${NOMDOC()[k].has(i) ? `<div class="sec"><b>Pagada por nómina de pago masivo</b><div class="small" style="margin:6px 0">${nomTxt(NOMDOC()[k].get(i))}</div></div>` : ""}
   ${!l && !NOMDOC()[k].has(i) ? `<div class="sec"><b>¿No se pagó con tarjeta?</b><div class="small muted" style="margin:4px 0 6px">Por ejemplo, una factura pagada por transferencia o una rendición reembolsada. Queda conciliada sin cargo.</div>
     ${S.sinTC[key] ? '<button id="fSiTC">Quitar marca Sin tarjeta</button>' : K.reembolso(d) ? '<span class="small">Es un reembolso: ya cuenta como Sin tarjeta.</span>' : '<button id="fNoTC">Marcar como Sin tarjeta</button>'}</div>` : ""}
-  <div class="sec"><b>${l ? "Cambiar a otro cargo" : "Asociar con un cargo"}</b> <span class="small muted">ordenados por cercanía al monto ${clp(monto)}</span>
+  ${d.manual ? '<div class="sec small muted">Rendición manual: no viene de la base, queda guardada en el avance del mes junto a su cargo y no se reemplaza al subir la base. Para borrarla, desvincúlala.</div>' : ""}
+  <div class="sec" ${d.manual ? "hidden" : ""}><b>${l ? "Cambiar a otro cargo" : "Asociar con un cargo"}</b> <span class="small muted">ordenados por cercanía al monto ${clp(monto)}</span>
    ${cands.length ? `<div class="tabs" style="margin-top:6px">${grupos.map(g => `<button data-fg="${esc(g.t)}" class="${g.t === g0 ? "on" : ""}">${esc(g.n)} (${g.cs.length})</button>`).join("")}</div>
    ${grupos.map(g => `<div data-fgp="${esc(g.t)}" ${g.t === g0 ? "" : "hidden"}>${g.cs.length ? `<table class="small">${g.cs.map(({c, r}) => `<tr><td><input type="radio" name="fcar" value="${esc(c.id)}"></td><td>${esc(c.desc)}<div class="muted">${fdate(c.fecha)} · ${esc(cardLabel(cardById[c.card]))} · ${esc(r.fuente)}</div></td><td class="n">${clp(r.amt)}</td><td class="dt">${difTag(r.amt, monto)}</td></tr>`).join("")}</table>` : `<p class="small muted">No hay cargos de ${esc(g.n)} este mes.</p>`}</div>`).join("")}
    <button class="pri" id="fLink" style="margin-top:8px">Vincular con el cargo marcado</button>
