@@ -52,6 +52,10 @@ Cómo cargar un mes
    Si llega tarde una rendición de un mes aún abierto, vuelve a ese mes y sube de nuevo la base.
    Las rendiciones manuales (ID 1) se guardan en el avance del mes junto a su cargo, no en la base: subir la base de nuevo
    no las reemplaza ni las duplica. Aparecen en la lista de Rendiciones marcadas "(manual)".
+   Base completa (export "Rendiciones BBDD FULL", sin cuenta contable): el centro de costo se arma con el BU (área) y la
+   categoría (grupo), y la cuenta se sugiere por categoría; se puede cambiar en cada rendición (Rendiciones > abrir > Cuenta contable).
+   Las filas con ID 1 de la planilla mensual son rendiciones manuales: se guardan aparte y subir la base no las toca.
+   Si subes la planilla mensual (con CTA CONTABLE) después de la base, no la reemplaza: completa las cuentas y agrega las ID 1.
 
 Importante al usarla localmente
 - El avance (clasificaciones, vínculos, conciliaciones) queda guardado en el navegador de este computador, separado por mes.

@@ -492,10 +492,24 @@
     if (!T) throw new Error("No encontré la hoja de rendiciones (columnas ID y Monto)");
     const c = {id: T.col("ID"), p: T.col("CREE PAR", "CREADO POR"), f: T.col("FECHA DE TRANSACCION", "FECHA"), d: T.col("DESCRIPCION (INGRESAR EN MAYOR)", "DESCRIPCION"),
       m: T.col("MONTO (CLP)", "MONTO"), medio: T.col("CENTRO COSTO2", "MEDIO"), e: T.col("ESTADO DE APROBACION"), dv: T.col("DIVISA"), sp: T.col("STATUS PAGO"),
-      cta: T.col("CTA CONTABLE"), cc: T.col("CENTRO DE COSTO")};
-    return T.rows.filter(r => val(r, c.id) !== null && !isNaN(Number(val(r, c.id)))).map(r => ({id: Number(val(r, c.id)), persona: val(r, c.p), fecha: dmy(val(r, c.f)), desc: val(r, c.d),
-      monto: Number(val(r, c.m)) || 0, medio: val(r, c.medio), estado: val(r, c.e), divisa: val(r, c.dv) || "CLP", status_pago: val(r, c.sp), cuenta: val(r, c.cta), cc: val(r, c.cc), archivo: file.name}));
+      cta: T.col("CTA CONTABLE"), cc: T.col("CENTRO DE COSTO"), cat: T.col("CENTRO COSTO"), bu: T.col("BU/AREA")};
+    const txt = v => v == null ? "" : String(v).trim(), ok = v => txt(v) && !/^(-|#N\/A)$/i.test(txt(v));
+    const out = T.rows.filter(r => val(r, c.id) !== null && !isNaN(Number(val(r, c.id)))).map(r => {
+      const x = {id: Number(val(r, c.id)), persona: val(r, c.p), fecha: dmy(val(r, c.f)), desc: val(r, c.d), monto: Number(val(r, c.m)) || 0, medio: val(r, c.medio), estado: val(r, c.e),
+        divisa: val(r, c.dv) || "CLP", status_pago: val(r, c.sp), cuenta: ok(val(r, c.cta)) ? txt(val(r, c.cta)) : null, cc: ok(val(r, c.cc)) ? txt(val(r, c.cc)) : null,
+        categoria: txt(val(r, c.cat)), bu: txt(val(r, c.bu)), archivo: file.name};
+      // base completa (sin cuenta ni centro de costo): el centro de costo sale del área (BU) y el grupo de la categoría; la cuenta se sugiere por categoría
+      if (!x.cc) { const a = RENDAREA[x.bu.toUpperCase()], g = RENDGRUPO[x.categoria.split(" - ")[0].trim()]; if (a && g) x.cc = `${a}-${String(g).padStart(3, "0")}`; }
+      if (!x.cuenta) { const k = RENDCTA[x.categoria.split(" - ")[0].trim()]; if (k) { x.cuenta = k; x.cuenta_sugerida = true; } }
+      return x;
+    });
+    out.conCuenta = c.cta >= 0; return out;
   }
+  // tablas de la hoja Params de las rendiciones mensuales; la cuenta sugerida es la más usada para cada categoría
+  const RENDAREA = {GOB: 20, BIS: 21, BU1: 21, BIT: 22, LS: 22, BU2: 22, OPS: 23, FIN: 24, ADV: 25, AXE: 26, REC: 27, PIO: 28, COM: 29, ITO: 30, OTROS: 31, DOV: 32};
+  const RENDGRUPO = {"RepCosts&Gifts": 19, IndirectExp: 18, DirectExp: 17, DirectExpenses: 17, OtherOfficeExp: 4, ITCosts: 6, LegalAccount: 10, Taxes: 12, Training: 2, "Post and Telecom Expenses": 3, HQCosts: 23};
+  const RENDCTA = {"RepCosts&Gifts": "5-1-01-48", IndirectExp: "5-1-01-48", DirectExp: "5-1-01-48", DirectExpenses: "5-1-01-48", HQCosts: "5-1-01-48", OtherOfficeExp: "5-1-01-31",
+    "Post and Telecom Expenses": "5-1-01-31", LegalAccount: "5-1-01-35", ITCosts: "5-1-01-79", Training: "5-1-01-56"};
 
   /* ---------- almacenamiento y aplicación ---------- */
   let IMP = {};
@@ -567,6 +581,8 @@
     D.rendiciones = D.rendiciones.filter(r => !ids.has(String(r.id))).concat(IMP.rendiciones.rows.map(r => r.fecha && !r.fecha.startsWith(D.periodo) ? {...r, mes_anterior: true} : r));
     D.archivos.rendiciones = IMP.rendiciones.archivo; D.fuente.rendiciones = IMP.rendiciones.cuando;
   }
+  if (IMP.rendman) { D.rendiciones = D.rendiciones.filter(r => r.id !== 1).concat(IMP.rendman.rows.map(r => ({...r, manual_archivo: true})));
+    if (!IMP.rendiciones) { D.archivos.rendiciones = IMP.rendman.archivo; D.fuente.rendiciones = IMP.rendman.cuando; } }
   // mes anterior importado: facturas y viajes que llegaron tarde también sirven para conciliar este mes
   const ANT = leerImp(sumMes(D.periodo, -1));
   if (ANT.libro && !D.libro_compra.some(x => x.mes_anterior)) D.libro_compra = D.libro_compra.concat(ANT.libro.rows.map(x => ({...x, mes_anterior: true})));
@@ -770,14 +786,28 @@
       IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`].concat(aceptado), errs: []}; },
     // se puede subir la base completa de rendiciones: se guardan las con fecha de este mes y de los 3 meses anteriores
     // y del mes siguiente: sirven para conciliar cargos de este mes (p. ej. una compra rendida tarde), sin contar como pendientes; el resto se ignora
-    async rendiciones(file) { const todas = await parseRendiciones(file), desde = sumMes(D.periodo, -3), hasta = sumMes(D.periodo, 2);
-      const rows = todas.filter(r => !r.fecha || (r.fecha >= desde && r.fecha < hasta)), delMes = rows.filter(r => !r.fecha || r.fecha.startsWith(D.periodo));
-      const aceptado = confirmar(repetido("rendiciones", delMes, "rendiciones"));
-      IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp();
+    // las filas con ID 1 son rendiciones manuales (no están en la base): se guardan aparte y solo las reemplaza otro archivo que traiga filas ID 1
+    async rendiciones(file) { const leidas = await parseRendiciones(file), desde = sumMes(D.periodo, -3), hasta = sumMes(D.periodo, 2);
+      const man = leidas.filter(r => r.id === 1), todas = leidas.filter(r => r.id !== 1);
+      const prev = new Map(((IMP.rendiciones || {}).rows || []).filter(r => r.cuenta && !r.cuenta_sugerida).map(r => [r.id + "|" + r.fecha + "|" + r.monto, r]));
+      let rows = todas.filter(r => !r.fecha || (r.fecha >= desde && r.fecha < hasta)).map(r => { const p = prev.get(r.id + "|" + r.fecha + "|" + r.monto);
+        return p && r.cuenta_sugerida ? {...r, cuenta: p.cuenta, cc: r.cc || p.cc, cuenta_sugerida: false} : r; });
+      // planilla mensual (trae CTA CONTABLE) sobre una base ya cargada: no reemplaza la base, solo completa cuentas y agrega las que falten
+      if (leidas.conCuenta && IMP.rendiciones) { const m = new Map(IMP.rendiciones.rows.map(r => [r.id + "|" + r.fecha + "|" + r.monto, r]));
+        for (const r of rows) m.set(r.id + "|" + r.fecha + "|" + r.monto, r); rows = [...m.values()]; }
+      const delMes = rows.filter(r => !r.fecha || r.fecha.startsWith(D.periodo));
+      const aceptado = leidas.conCuenta && IMP.rendiciones ? [] : confirmar(repetido("rendiciones", delMes, "rendiciones"));
+      if (todas.length) IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()};
+      if (man.length) IMP.rendman = {rows: man.filter(r => !r.fecha || r.fecha.startsWith(D.periodo)), archivo: file.name, cuando: stamp()};
+      saveImp();
       const ok = [`${delMes.length} rendiciones de ${mesNom(D.periodo)}`];
       if (rows.length > delMes.length) ok.push(`${rows.length - delMes.length} de los 3 meses anteriores o del siguiente, disponibles para conciliar (no cuentan como pendientes)`);
       if (todas.length > rows.length) ok.push(`${todas.length - rows.length} de otros meses no se cargan`);
-      if (!delMes.length) ok.push(`Ojo: ninguna rendición tiene fecha de ${mesNom(D.periodo)}. ¿Estás en el mes correcto?`);
+      if (!todas.length) ok.length = 0;
+      if (man.length) ok.push(`${IMP.rendman.rows.length} rendiciones manuales (ID 1) de ${mesNom(D.periodo)}; reemplazan a las manuales importadas antes en este mes`);
+      const sug = delMes.filter(r => r.cuenta_sugerida).length;
+      if (sug) ok.push(`${sug} sin cuenta contable en el archivo: se sugirió la cuenta por categoría (puedes cambiarla en cada rendición)`);
+      if (todas.length && !delMes.length) ok.push(`Ojo: ninguna rendición tiene fecha de ${mesNom(D.periodo)}. ¿Estás en el mes correcto?`);
       return {ok: ok.concat(aceptado), errs: []}; },
     // nóminas de pago masivo (Excel "consulta-nomina" de Scotiabank): se pueden elegir varias; la misma nómina se reemplaza
     async nominas(files) {

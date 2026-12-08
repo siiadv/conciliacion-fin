@@ -281,7 +281,7 @@ function loadState() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
   s = s || {};
-  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {}; s.sinTC = s.sinTC || {}; s.coment = s.coment || {};
+  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {}; s.sinTC = s.sinTC || {}; s.coment = s.coment || {}; s.rendCta = s.rendCta || {};
   s.cfg = Object.assign(structuredClone(DEFAULT_CFG), s.cfg || {});
   for (const c of D.cards) s.cfg.cards[c.id] = Object.assign({}, DEFAULT_CFG.cards[c.id], s.cfg.cards[c.id] || {});
   return s;
@@ -408,6 +408,7 @@ const MOVLIB = new Map();
 // cada mes guarda qué rendiciones concilió; las conciliadas en otro mes no se vuelven a calzar aquí
 const keyRend = d => "R:" + d.id + ":" + (d.fecha || "") + ":" + d.monto, RUKEY = "gastosTCprod:rendusadas:";
 const REND_OTRO = new Map();
+for (const r of D.rendiciones) { const o = S.rendCta[keyRend(r)]; if (o) { r.cuenta = o.cuenta; r.cc = o.cc; r.cuenta_sugerida = false; r.cuenta_editada = true; } }
 for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (!k || !k.startsWith(RUKEY) || k === RUKEY + D.periodo) continue;
   try { for (const x of JSON.parse(localStorage.getItem(k) || "[]")) REND_OTRO.set(x, k.slice(RUKEY.length)); } catch (e) {} }
 for (const r of D.rendiciones) { const m = REND_OTRO.get(keyRend(r)); if (m) r.otroMes = m; else delete r.otroMes; }
@@ -1410,6 +1411,11 @@ function openDoc(ky) {
    <div class="amt">${clp(monto)}</div></div>
   ${l ? `<div class="sec"><b>Cargo vinculado</b><div class="small" style="margin:6px 0">${esc(l.c.desc)} · ${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)} ${difTag(RES.get(l.c.id).amt, monto)}</div>
     <button id="fOpenC">Abrir el cargo</button> ${l.manual ? '<button id="fUnlink">Desvincular</button>' : '<span class="small muted">Vinculada automáticamente; para cambiarla, abre el cargo.</span>'}</div>` : ""}
+  ${k === "rend" && !d.manual ? `<div class="sec"><b>Cuenta contable</b> ${d.cuenta_sugerida ? '<span class="tag t-pend">Sugerida por categoría</span>' : d.cuenta_editada ? '<span class="tag t-ok">Editada</span>' : ""}
+    <div class="small muted" style="margin:4px 0 6px">${esc(d.categoria || "")}${d.bu ? " · " + esc(d.bu) : ""}</div>
+    <div class="grid3"><label>Cuenta</label><input id="fRCta" list="dlCtas" value="${esc(d.cuenta || "")}"><div class="desc">${esc(D.plan_cuentas[d.cuenta] || "")}</div>
+    <label>Centro de costo</label><input id="fRCc" list="dlCc" value="${esc(d.cc || "")}"><div></div></div>
+    <button id="fRSave" style="margin-top:6px">Guardar cuenta</button></div>` : ""}
   ${NOMDOC()[k].has(i) ? `<div class="sec"><b>Pagada por nómina de pago masivo</b><div class="small" style="margin:6px 0">${nomTxt(NOMDOC()[k].get(i))}</div></div>` : ""}
   ${!l && !NOMDOC()[k].has(i) ? `<div class="sec"><b>¿No se pagó con tarjeta?</b><div class="small muted" style="margin:4px 0 6px">Por ejemplo, una factura pagada por transferencia o una rendición reembolsada. Queda conciliada sin cargo.</div>
     ${S.sinTC[key] ? '<button id="fSiTC">Quitar marca Sin tarjeta</button>' : K.reembolso(d) ? '<span class="small">Es un reembolso: ya cuenta como Sin tarjeta.</span>' : '<button id="fNoTC">Marcar como Sin tarjeta</button>'}</div>` : ""}
@@ -1427,6 +1433,9 @@ function openDoc(ky) {
     if (o.modo === "libro") { o.docs = o.docs.filter(x => x !== i); if (!o.docs.length) delete S.over[l.c.id]; } else delete S.over[l.c.id]; };
   if ($("#fOpenC")) $("#fOpenC").onclick = () => { OPENF = null; OPEN = l.c.id; openDrawer(OPEN); };
   if ($("#fUnlink")) $("#fUnlink").onclick = () => { quitar(); save(); listo((k === "libro" ? "Factura desvinculada" : "Rendición desvinculada")); };
+  if ($("#fRSave")) $("#fRSave").onclick = () => { const cuenta = $("#fRCta").value.trim(), cc = $("#fRCc").value.trim();
+    if (!isCuenta(cuenta)) return alert("Ingresa una cuenta con formato 5-1-01-38");
+    S.rendCta[keyRend(d)] = {cuenta, cc}; save(); location.reload(); };
   if ($("#fNoTC")) $("#fNoTC").onclick = () => { S.sinTC[key] = true; save(); listo((k === "libro" ? "Factura" : "Rendición") + " marcada como Sin tarjeta"); };
   if ($("#fSiTC")) $("#fSiTC").onclick = () => { delete S.sinTC[key]; save(); listo("Marca Sin tarjeta quitada"); };
   if ($("#fLink")) $("#fLink").onclick = () => {
