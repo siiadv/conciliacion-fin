@@ -46,6 +46,10 @@ Cómo cargar un mes
    Al abrir una factura del libro o una rendición, los cargos candidatos se separan en pestañas por tipo de pago
    (Tarjeta, Cartola Scotia, Cartola Scotia Débito).
    En un cargo de la Cartola Scotia Débito sin rendiciones disponibles se puede crear una rendición manual (queda con ID 1).
+   Rendiciones: cada mes se sube la extracción completa de la base (o al menos desde 3 meses atrás). La app guarda las
+   con fecha del mes, que cuentan como pendientes, y las de los 3 meses anteriores y del mes siguiente, que solo sirven
+   para conciliar. Una rendición conciliada en un mes aparece en los otros como "Conciliada en otro mes" y no se vuelve a usar.
+   Si llega tarde una rendición de un mes aún abierto, vuelve a ese mes y sube de nuevo la base.
 
 Importante al usarla localmente
 - El avance (clasificaciones, vínculos, conciliaciones) queda guardado en el navegador de este computador, separado por mes.

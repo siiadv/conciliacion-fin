@@ -405,6 +405,12 @@ const MOVLIB = new Map();
 })();
 
 // 4) Rendiciones
+// cada mes guarda qué rendiciones concilió; las conciliadas en otro mes no se vuelven a calzar aquí
+const keyRend = d => "R:" + d.id + ":" + (d.fecha || "") + ":" + d.monto, RUKEY = "gastosTCprod:rendusadas:";
+const REND_OTRO = new Map();
+for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (!k || !k.startsWith(RUKEY) || k === RUKEY + D.periodo) continue;
+  try { for (const x of JSON.parse(localStorage.getItem(k) || "[]")) REND_OTRO.set(x, k.slice(RUKEY.length)); } catch (e) {} }
+for (const r of D.rendiciones) { const m = REND_OTRO.get(keyRend(r)); if (m) r.otroMes = m; else delete r.otroMes; }
 const REND = new Map(), REND_DUP = new Set();
 for (const r of D.rendiciones) { const k = String(r.id); if (REND.has(k)) REND_DUP.add(k); else REND.set(k, r); }
 for (const k of REND_DUP) REND.delete(k);
@@ -416,7 +422,7 @@ const RENDAUTO = new Map();
   const used = new Set(CHARGES.map(ridDe).filter(Boolean).map(v => REND.get(v)));
   const chs = CHARGES.filter(c => (sinClas(c) && !pista(c) && !LIBRO.has(c.id) || c.src === "cartola" && c.kind === "compra" && c.monto > 0 && !ridDe(c)) && cardById[c.card].moneda === "CLP");
   for (const c of chs) {
-    const rs = D.rendiciones.filter(r => !used.has(r) && (!r.divisa || r.divisa === "CLP") && Math.abs(r.monto - c.monto) < 0.5 && r.fecha && daysBetween(r.fecha, c.fecha) <= 7 && (isCuenta(r.cuenta) || c.src === "cartola" && isCuenta(c.cart.cuenta)));
+    const rs = D.rendiciones.filter(r => !used.has(r) && !r.otroMes && (!r.divisa || r.divisa === "CLP") && Math.abs(r.monto - c.monto) < 0.5 && r.fecha && daysBetween(r.fecha, c.fecha) <= 7 && (isCuenta(r.cuenta) || c.src === "cartola" && isCuenta(c.cart.cuenta)));
     if (rs.length !== 1 || chs.filter(o => Math.abs(o.monto - c.monto) < 0.5 && daysBetween(rs[0].fecha, o.fecha) <= 7).length !== 1) continue;
     used.add(rs[0]); RENDAUTO.set(c.id, rs[0]);
   }
@@ -592,7 +598,9 @@ function difTag(origen, v) {
 }
 let RES = new Map();
 function resolveMov(c) { const r = resolve(c), o = S.over[c.id]; if (c.kind === "movimiento" && !(o && o.modo === "clasificar")) r.lines = []; return r; }
-function recompute() { RES = new Map(CHARGES.map(c => { const r = resolveMov(c); if (r.status === "ok" && r.contra != null) r.calce = calce(r.amt, r.contra); return [c.id, r]; })); }
+function recompute() { RES = new Map(CHARGES.map(c => { const r = resolveMov(c); if (r.status === "ok" && r.contra != null) r.calce = calce(r.amt, r.contra); return [c.id, r]; }));
+  const us = JSON.stringify([...docLinks("rend").keys()].map(i => keyRend(D.rendiciones[i])).sort());
+  if (us !== (localStorage.getItem(RUKEY + D.periodo) || "[]")) localStorage.setItem(RUKEY + D.periodo, us); }
 
 /* ---------- pagos ---------- */
 function pagosModel() {
@@ -1228,7 +1236,7 @@ function openDrawer(id) {
   const dt0 = r.fuente === "Rendición" || (esDeb && r.fuente !== "Libro de compra") ? "rend" : /Cabify|Uber/.test(r.fuente) ? "mov" : "libro";
   const rendL = docLinks("rend");
   const libroC = D.libro_compra.map((d, i) => ({...d, i})).sort((a, b) => Math.abs(a.total - r.amt) - Math.abs(b.total - r.amt)).slice(0, 10);
-  const rendC = D.rendiciones.map((x, i) => ({...x, i})).filter(x => x.monto && (!rendL.has(x.i) || rendL.get(x.i).c.id === id)).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
+  const rendC = D.rendiciones.map((x, i) => ({...x, i})).filter(x => x.monto && !x.otroMes && (!rendL.has(x.i) || rendL.get(x.i).c.id === id)).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
   const movC = D.movilidad.map((m, i) => ({...m, i})).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
   let h = `<button class="right" id="dClose">Cerrar</button><h3>Detalle cargo ${estadoTag(r)}</h3>
   <div class="resumen"><div><div class="de">${esc(c.desc)}</div><div class="meta">Tarjeta: ${esc(cardLabel(k))}</div><div class="meta">Fecha: ${fdate(c.fecha)} · ref ${esc(c.ref || "—")}</div>
@@ -1252,7 +1260,7 @@ function openDrawer(id) {
    <div style="margin-top:8px"><button class="pri" id="dSaveCls">Guardar clasificación</button> ${o ? '<button id="dReset">Volver a automático</button>' : ""}</div></div>
   <div class="sec"><b>Vincular con documentos</b> <span class="small muted">ordenados por cercanía al monto ${clp(r.amt)}</span>
    <div class="tabs" style="margin-top:6px"><button data-dt="libro" class="${dt0 === "libro" ? "on" : ""}">Libro de compra</button><button data-dt="rend" class="${dt0 === "rend" ? "on" : ""}">Rendiciones</button><button data-dt="mov" class="${dt0 === "mov" ? "on" : ""}">Cabify / Uber</button></div>
-   <div data-dpane="libro" ${dt0 === "libro" ? "" : "hidden"}><table class="small">${libroC.map(d => `<tr><td><input type="checkbox" data-lib="${d.i}"></td><td>${esc(d.razon)}<div class="muted">F${esc(d.folio)} · ${fdate(d.fecha)} · ${esc(d.cuenta || "")} ${esc(d.cc || "")}${d.mes_anterior ? " · mes anterior" : ""}</div></td><td class="n">${clp(d.total)}</td><td class="dt">${difTag(r.amt, d.total)}</td></tr>`).join("")}</table>
+   <div data-dpane="libro" ${dt0 === "libro" ? "" : "hidden"}><table class="small">${libroC.map(d => `<tr><td><input type="checkbox" data-lib="${d.i}"></td><td>${esc(d.razon)}<div class="muted">F${esc(d.folio)} · ${fdate(d.fecha)} · ${esc(d.cuenta || "")} ${esc(d.cc || "")}${d.mes_anterior ? (String(d.fecha || "").slice(0, 7) > D.periodo ? " · mes siguiente" : " · mes anterior") : ""}</div></td><td class="n">${clp(d.total)}</td><td class="dt">${difTag(r.amt, d.total)}</td></tr>`).join("")}</table>
     <div id="libSum"></div><button id="dLinkLib">Vincular facturas marcadas</button></div>
    <div data-dpane="rend" ${dt0 === "rend" ? "" : "hidden"}><table class="small">${rendC.map(x => `<tr><td><input type="radio" name="rnd" value="${x.i}"></td><td>ID ${x.id} · ${esc(x.persona)}<div class="muted">${esc(x.desc)} · ${fdate(x.fecha)} · ${esc(x.medio || "")}</div></td><td class="n">${clp(x.monto)} ${x.divisa && x.divisa !== "CLP" ? esc(x.divisa) : ""}</td><td class="dt">${difTag(r.amt, rendCLP(x))}</td></tr>`).join("")}</table>${rendC.length ? '<div id="rendSum"></div><button id="dLinkRend">Vincular rendición</button>' : esDeb ? `<div class="calce-vacio">No hay rendiciones disponibles para este cargo. Créala a mano: queda con ID 1.</div>
     <div class="grid3" style="margin-top:8px"><label>Persona</label><input id="rmPer" style="grid-column:2 / 4" value="${esc(o && o.manual ? o.manual.persona : "")}">
@@ -1353,13 +1361,14 @@ function docLinks(k) {
   }
   return m;
 }
-function docEstado(k, d, i, L) { return L.has(i) ? "con" : NOMDOC()[k].has(i) ? "trf" : S.sinTC[DOCK[k].key(d, i)] || DOCK[k].reembolso(d) ? "notc" : "sin"; }
+function docEstado(k, d, i, L) { return L.has(i) ? "con" : d.otroMes ? "otro" : NOMDOC()[k].has(i) ? "trf" : S.sinTC[DOCK[k].key(d, i)] || DOCK[k].reembolso(d) ? "notc" : "sin"; }
 function docsPend(k) { const L = docLinks(k); return DOCK[k].lista().filter((d, i) => !d.mes_anterior && docEstado(k, d, i, L) === "sin").length; }
+const mesTxt = m => { const [y, mm] = String(m).split("-"); return ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"][+mm - 1] + " " + y; };
 function docSwitch(k) {
   const n = docsPend(k), nc = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === k).length;
   return `<div class="tabs" style="margin-bottom:10px"><button data-lv="docs" class="${LV[k] === "docs" ? "on" : ""}">${DOCK[k].t}${n ? ` <span class="nb">${n}</span>` : ""}</button><button data-lv="cargos" class="${LV[k] === "cargos" ? "on" : ""}">Cargos vinculados (${nc})</button></div>`;
 }
-const TAGDOC = {trf: '<span class="tag t-ok">Pagada por nómina</span>', con: '<span class="tag t-ok">Conciliada</span>', notc: '<span class="tag t-ok">Sin tarjeta</span>', sin: '<span class="tag t-pend">Pendiente</span>'};
+const TAGDOC = {otro: '<span class="tag t-ok">Conciliada en otro mes</span>', trf: '<span class="tag t-ok">Pagada por nómina</span>', con: '<span class="tag t-ok">Conciliada</span>', notc: '<span class="tag t-ok">Sin tarjeta</span>', sin: '<span class="tag t-pend">Pendiente</span>'};
 function vDocs(k) {
   const K = DOCK[k], L = docLinks(k), docs = K.lista().map((d, i) => ({d, i, e: docEstado(k, d, i, L)}));
   const n = e => docs.filter(x => x.e === e).length;
@@ -1367,7 +1376,7 @@ function vDocs(k) {
     .sort((a, b) => (a.e === "sin" ? 0 : 1) - (b.e === "sin" ? 0 : 1) || String(b.d.fecha || "").localeCompare(String(a.d.fecha || "")));
   let h = cabecera() + docSwitch(k) + `<p class="sub">${k === "libro" ? "Facturas importadas en Archivos del mes." : "Rendiciones importadas en Archivos del mes; las con reembolso no se pagan con tarjeta y quedan como Sin tarjeta."}
     Haz clic en una para asociarla con el cargo con que se pagó. Si no se pagó con tarjeta (por ejemplo, transferencia), márcala como <b>Sin tarjeta</b> para que deje de contar como pendiente.
-    El número del menú son las ${K.us} pendientes del mes; las del mes anterior se muestran pero no suman.</p>
+    El número del menú son las ${K.us} pendientes del mes; las de otros meses se muestran para conciliar, pero no suman.</p>
   ${K.lista().length ? "" : `<div class="note">Aún no se importan ${K.us} de ${esc(D.periodo_label)}. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>`}
   ${K.lista().length && !CHARGES.length ? `<div class="note">Para asociarlas hay que importar los estados de cuenta y las cartolas. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>` : ""}
   <div class="tabs"><button data-ft="all" class="${FT === "all" ? "on" : ""}">Todas (${docs.length})</button><button data-ft="sin" class="${FT === "sin" ? "on" : ""}">Pendientes (${n("sin")})</button><button data-ft="con" class="${FT === "con" ? "on" : ""}">Con cargo (${n("con")})</button><button data-ft="trf" class="${FT === "trf" ? "on" : ""}">Por nómina (${n("trf")})</button><button data-ft="notc" class="${FT === "notc" ? "on" : ""}">Sin tarjeta (${n("notc")})</button></div>
@@ -1378,9 +1387,9 @@ function vDocs(k) {
   for (const {d, i, e} of rows) {
     const l = L.get(i), ky = k + ":" + i;
     h += `<tr class="click ${SELD.has(ky) ? "sel" : ""}" data-openf="${ky}"><td onclick="event.stopPropagation()">${e === "sin" ? `<input type="checkbox" data-seld="${ky}" ${SELD.has(ky) ? "checked" : ""}>` : ""}</td>
-      <td class="d">${fdate(d.fecha)}</td><td>${esc(K.titulo(d))}<div class="small muted">${k === "libro" ? esc(d.rut || "") : ""}${d.mes_anterior ? " · mes anterior" : ""}</div></td>
+      <td class="d">${fdate(d.fecha)}</td><td>${esc(K.titulo(d))}<div class="small muted">${k === "libro" ? esc(d.rut || "") : ""}${d.mes_anterior ? (String(d.fecha || "").slice(0, 7) > D.periodo ? " · mes siguiente" : " · mes anterior") : ""}</div></td>
       <td class="small">${k === "libro" ? esc((d.tipo_doc || "") + " " + d.folio) : esc(K.sub(d))}</td><td class="n">${clp(K.monto(d))}</td>
-      <td class="small">${l ? `${esc(l.c.desc)}<div class="muted">${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)}</div>` : e === "trf" ? nomTxt(NOMDOC()[k].get(i)) : e === "notc" ? `<span class="muted">${DOCK[k].reembolso(d) && !S.sinTC[K.key(d, i)] ? "Reembolso" : "Pagada sin tarjeta"}</span>` : '<span class="muted">—</span>'}</td>
+      <td class="small">${l ? `${esc(l.c.desc)}<div class="muted">${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)}</div>` : e === "trf" ? nomTxt(NOMDOC()[k].get(i)) : e === "otro" ? `<span class="muted">Con un cargo de ${esc(mesTxt(d.otroMes))}</span>` : e === "notc" ? `<span class="muted">${DOCK[k].reembolso(d) && !S.sinTC[K.key(d, i)] ? "Reembolso" : "Pagada sin tarjeta"}</span>` : '<span class="muted">—</span>'}</td>
       <td>${TAGDOC[e]}${l ? `<div class="small muted">${l.manual ? "manual" : "automática"}</div>` : ""}</td></tr>`;
   }
   return h + `</table></div>`;
@@ -1397,7 +1406,7 @@ function openDoc(ky) {
   const grupos = ["TC", ...new Set(CHARGES.map(tipoPago).filter(t => t !== "TC"))].map(t => ({t, n: nomPago(t), cs: todos.filter(x => tipoPago(x.c) === t).slice(0, 12)}));
   const cands = todos.slice(0, 1), g0 = cands.length ? tipoPago(cands[0].c) : "TC";
   let h = `<button class="right" id="dClose">Cerrar</button><h3>${k === "libro" ? "Factura" : "Rendición"} ${TAGDOC[e]}</h3>
-  <div class="resumen"><div><div class="de">${esc(K.titulo(d))}</div><div class="meta">${esc(K.sub(d))}</div><div class="meta">Fecha: ${fdate(d.fecha)}${d.mes_anterior ? " · mes anterior" : ""}</div></div>
+  <div class="resumen"><div><div class="de">${esc(K.titulo(d))}</div><div class="meta">${esc(K.sub(d))}</div><div class="meta">Fecha: ${fdate(d.fecha)}${d.mes_anterior ? (String(d.fecha || "").slice(0, 7) > D.periodo ? " · mes siguiente" : " · mes anterior") : ""}</div></div>
    <div class="amt">${clp(monto)}</div></div>
   ${l ? `<div class="sec"><b>Cargo vinculado</b><div class="small" style="margin:6px 0">${esc(l.c.desc)} · ${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)} ${difTag(RES.get(l.c.id).amt, monto)}</div>
     <button id="fOpenC">Abrir el cargo</button> ${l.manual ? '<button id="fUnlink">Desvincular</button>' : '<span class="small muted">Vinculada automáticamente; para cambiarla, abre el cargo.</span>'}</div>` : ""}

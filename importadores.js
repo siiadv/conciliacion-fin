@@ -564,13 +564,13 @@
   if (IMP.libro) { D.libro_compra = IMP.libro.rows.concat(D.libro_compra.filter(x => x.mes_anterior)); D.archivos.libro = IMP.libro.archivo; D.fuente.libro = IMP.libro.cuando; }
   if (IMP.rendiciones) {
     const ids = new Set(IMP.rendiciones.rows.map(r => String(r.id)));
-    D.rendiciones = D.rendiciones.filter(r => !ids.has(String(r.id))).concat(IMP.rendiciones.rows);
+    D.rendiciones = D.rendiciones.filter(r => !ids.has(String(r.id))).concat(IMP.rendiciones.rows.map(r => r.fecha && !r.fecha.startsWith(D.periodo) ? {...r, mes_anterior: true} : r));
     D.archivos.rendiciones = IMP.rendiciones.archivo; D.fuente.rendiciones = IMP.rendiciones.cuando;
   }
   // mes anterior importado: facturas y viajes que llegaron tarde también sirven para conciliar este mes
   const ANT = leerImp(sumMes(D.periodo, -1));
   if (ANT.libro && !D.libro_compra.some(x => x.mes_anterior)) D.libro_compra = D.libro_compra.concat(ANT.libro.rows.map(x => ({...x, mes_anterior: true})));
-  if (ANT.rendiciones) { const ids = new Set(D.rendiciones.map(r => String(r.id))); D.rendiciones = D.rendiciones.concat(ANT.rendiciones.rows.filter(r => !ids.has(String(r.id)))); }
+  if (ANT.rendiciones) { const ids = new Set(D.rendiciones.map(r => String(r.id))); D.rendiciones = D.rendiciones.concat(ANT.rendiciones.rows.filter(r => !ids.has(String(r.id)) && (!r.fecha || r.fecha < D.periodo)).map(r => ({...r, mes_anterior: true}))); }
   if (ANT.movilidad) for (const [k, x] of Object.entries(ANT.movilidad))
     if (!D.movilidad.some(m => m.fuente === k && m.mes_anterior)) D.movilidad = D.movilidad.concat(x.rows.map(m => ({...m, mes_anterior: true})));
   // mes siguiente (M+1) armado con lo importado en ese mes, si no vino precargado
@@ -619,6 +619,7 @@
       else if (tipo === "cartola") for (const [b, y] of Object.entries(x.bancos || {})) out.push({mes, destino: b, donde: "los cargos de " + BANCOS[b].nombre, archivo: y.archivo, cuando: x.cuando, rows: y.rows});
       else if (tipo === "pagos") for (const [b, y] of Object.entries(x)) out.push({mes, destino: b, donde: "los pagos de " + BANCOS[b].nombre, archivo: y.archivo, cuando: y.cuando, rows: y.rows});
       else if (tipo === "movilidad") for (const [b, y] of Object.entries(x)) out.push({mes, destino: b, donde: "los viajes de " + (b === "UBER" ? "Uber" : "Cabify"), archivo: y.archivo, cuando: y.cuando, rows: y.rows});
+      else if (tipo === "rendiciones") out.push({mes, destino: tipo, donde: "", archivo: x.archivo, cuando: x.cuando, rows: (x.rows || []).filter(r => !r.fecha || r.fecha.startsWith(mes))});
       else out.push({mes, destino: tipo, donde: "", archivo: x.archivo, cuando: x.cuando, rows: x.rows || []});
     }
     return out;
@@ -767,8 +768,17 @@
       if (!rows.length) throw new Error(file.name + ": no se encontraron facturas. Usa el libro de compras del SII (Registro de Compras y Ventas, CSV o Excel) con columnas Folio, Razón Social, Fecha Docto y Monto Total.");
       const aceptado = confirmar(repetido("libro", rows, "libro"));
       IMP.libro = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} documentos`].concat(aceptado), errs: []}; },
-    async rendiciones(file) { const rows = await parseRendiciones(file), aceptado = confirmar(repetido("rendiciones", rows, "rendiciones"));
-      IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp(); return {ok: [`${rows.length} rendiciones`].concat(aceptado), errs: []}; },
+    // se puede subir la base completa de rendiciones: se guardan las con fecha de este mes y de los 3 meses anteriores
+    // y del mes siguiente: sirven para conciliar cargos de este mes (p. ej. una compra rendida tarde), sin contar como pendientes; el resto se ignora
+    async rendiciones(file) { const todas = await parseRendiciones(file), desde = sumMes(D.periodo, -3), hasta = sumMes(D.periodo, 2);
+      const rows = todas.filter(r => !r.fecha || (r.fecha >= desde && r.fecha < hasta)), delMes = rows.filter(r => !r.fecha || r.fecha.startsWith(D.periodo));
+      const aceptado = confirmar(repetido("rendiciones", delMes, "rendiciones"));
+      IMP.rendiciones = {rows, archivo: file.name, cuando: stamp()}; saveImp();
+      const ok = [`${delMes.length} rendiciones de ${mesNom(D.periodo)}`];
+      if (rows.length > delMes.length) ok.push(`${rows.length - delMes.length} de los 3 meses anteriores o del siguiente, disponibles para conciliar (no cuentan como pendientes)`);
+      if (todas.length > rows.length) ok.push(`${todas.length - rows.length} de otros meses no se cargan`);
+      if (!delMes.length) ok.push(`Ojo: ninguna rendición tiene fecha de ${mesNom(D.periodo)}. ¿Estás en el mes correcto?`);
+      return {ok: ok.concat(aceptado), errs: []}; },
     // nóminas de pago masivo (Excel "consulta-nomina" de Scotiabank): se pueden elegir varias; la misma nómina se reemplaza
     async nominas(files) {
       const ok = [], errs = [];
