@@ -1005,7 +1005,8 @@ function cargaModel() {
     nota: "Importa el mayor anual de Softland (AAAAfull.xlsx): se toman las cuentas de tarjeta hasta fin de mes"}));
   mayores.forEach(([cta, m], i) => { const n = m.lineas.filter(l => l.fecha.startsWith(D.periodo)).length;
     R.push(imp("mayor", {grupo: "Contabilidad", fuente: `Mayor ${cta} ${m.nombre}`, archivo: A.mayor || "", n, unidad: "movimientos del mes", quitar: i === 0 && F.mayor ? "mayor" : null,
-      estado: m.lineas.length ? (n ? "ok" : "rev") : "falta", nota: m.lineas.length && !n ? "El mayor no trae movimientos de " + D.periodo_label : !m.lineas.length ? "El mayor importado no trae esta cuenta" : ""})); });
+      estado: m.lineas.length ? "ok" : "falta", sinMov: m.lineas.length && !n,
+      nota: m.lineas.length && !n ? "Normal si el mes aún no se contabiliza; no bloquea la conciliación" : !m.lineas.length ? "El mayor importado no trae esta cuenta" : ""})); });
   // 5. mes siguiente (M+1): informativo, no bloquea el cierre de M
   const N = window.TC_NEXT, gN = "Mes siguiente · " + mesLabel(window.TC_MES_SIG) + " (apoyo para cerrar " + D.periodo_label + ")";
   const na = (fuente, n, unidad, archivo, nota) => row({grupo: gN, fuente, archivo, n, unidad, estado: n ? "ok" : "na", origen: (N && N.importado ? "Importado en " : "Datos de ") + mesLabel(window.TC_MES_SIG), nota, irMes: window.TC_MES_SIG});
@@ -1022,7 +1023,7 @@ function vCarga() {
   const R = cargaModel();
   const esSig = r => r.grupo.startsWith("Mes siguiente");
   const RM = R.filter(r => !esSig(r) && !r.opcional), n = e => RM.filter(r => r.estado === e).length, tot = RM.length, listos = n("ok");
-  const pill = r => r.estado === "ok" ? '<span class="tag t-ok">Cargado</span>' : r.estado === "rev" ? '<span class="tag t-pend">Revisar</span>' : r.estado === "na" ? '<span class="tag t-mute">Aún no llega</span>' : r.estado === "opt" ? '<span class="tag t-mute">Opcional</span>' : '<span class="tag t-bad">Falta</span>';
+  const pill = r => r.sinMov ? '<span class="tag t-mute">Sin movimientos del mes</span>' : r.estado === "ok" ? '<span class="tag t-ok">Cargado</span>' : r.estado === "rev" ? '<span class="tag t-pend">Revisar</span>' : r.estado === "na" ? '<span class="tag t-mute">Aún no llega</span>' : r.estado === "opt" ? '<span class="tag t-mute">Opcional</span>' : '<span class="tag t-bad">Falta</span>';
   const meses = (() => { const t = new Set([...(window.TC_MESES || []), D.periodo]), h = new Date();
     for (let i = 0; i < 13; i++) { const d = new Date(h.getFullYear(), h.getMonth() - i, 1); t.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`); }
     return [...t].sort(); })();
