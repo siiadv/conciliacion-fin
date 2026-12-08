@@ -1238,9 +1238,13 @@ function openDrawer(id) {
   const esDeb = c.card === "CART-SCOTIA_DEB";
   const dt0 = r.fuente === "Rendición" || (esDeb && r.fuente !== "Libro de compra") ? "rend" : /Cabify|Uber/.test(r.fuente) ? "mov" : "libro";
   const rendL = docLinks("rend");
-  const libroC = D.libro_compra.map((d, i) => ({...d, i})).sort((a, b) => Math.abs(a.total - r.amt) - Math.abs(b.total - r.amt)).slice(0, 10);
-  const rendC = D.rendiciones.map((x, i) => ({...x, i})).filter(x => x.monto && !x.otroMes && (!rendL.has(x.i) || rendL.get(x.i).c.id === id)).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
-  const movC = D.movilidad.map((m, i) => ({...m, i})).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
+  // solo se ofrecen documentos no conciliados (o los de este mismo cargo): sin cargo, no pagados por nómina, sin marca Sin tarjeta, no conciliados en otro mes
+  const libL = docLinks("libro"), libre = (k, L, d, i) => { const l = L.get(i); if (l) return l.c.id === id; return docEstado(k, d, i, L) === "sin"; };
+  const movUsados = new Set(); for (const x of CHARGES) { if (x.id === id) continue; const ox = S.over[x.id], rx = RES.get(x.id);
+    const ms = ox && ox.modo === "movilidad" ? ox.idx.map(i => D.movilidad[i]) : !ox && rx && /Uber|Cabify/.test(rx.fuente) && MOV.get(x.id) || []; ms.forEach(m => m && movUsados.add(m.fuente + ":" + m.code)); }
+  const libroC = D.libro_compra.map((d, i) => ({...d, i})).filter(d => libre("libro", libL, d, d.i)).sort((a, b) => Math.abs(a.total - r.amt) - Math.abs(b.total - r.amt)).slice(0, 10);
+  const rendC = D.rendiciones.map((x, i) => ({...x, i})).filter(x => x.monto && libre("rend", rendL, x, x.i)).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
+  const movC = D.movilidad.map((m, i) => ({...m, i})).filter(m => !movUsados.has(m.fuente + ":" + m.code)).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
   let h = `<button class="right" id="dClose">Cerrar</button><h3>Detalle cargo ${estadoTag(r)}</h3>
   <div class="resumen"><div><div class="de">${esc(c.desc)}</div><div class="meta">Tarjeta: ${esc(cardLabel(k))}</div><div class="meta">Fecha: ${fdate(c.fecha)} · ref ${esc(c.ref || "—")}</div>
    <div class="meta muted">${esc(r.fuente)}${r.via ? " · " + esc(r.via) : ""}</div></div>
