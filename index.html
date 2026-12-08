@@ -821,6 +821,8 @@ function vOrigen() {
   return `<div class="origen"><span class="lbl">Origen de datos</span><button data-go="cargos" class="${VIEW === "cargos" ? "on" : ""}">Cargos</button><button data-go="pagos" class="${VIEW === "pagos" ? "on" : ""}">Pagos</button></div>`;
 }
 function vPagos() {
+  const bSub = SUB.replace(/^cart:CART-/, ""), viejo = SUB !== "tc" && !CHARGES.some(c => c.card === SUB.slice(5)) && D.pagos.some(p => p.banco === bSub);
+  if (viejo) return cabecera() + `<div class="note">La cartola de ${esc(D.periodo_label)} se importó con una versión anterior de la app, que solo guardaba los pagos de tarjeta. Vuelve a importarla en Archivos del mes, fila <b>${bSub === "BCHILE" ? "Banco de Chile" : "Scotiabank"} cuenta corriente · todos los pagos</b>, con <b>Reemplazar…</b> y el mismo archivo: aparecerán aquí todos sus cargos para conciliarlos. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>`;
   if (SUB !== "tc") return cabecera() + (CHARGES.some(c => c.card === SUB.slice(5)) ? vCargos() : `<p class="empty">No hay cargos de esta cartola en ${esc(D.periodo_label)}. Si debería haberlos, impórtala en Archivos del mes.</p>`);
   const pm = pagosModel();
   const nC = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === "tc"), npC = nC.filter(c => RES.get(c.id).status === "pend").length, npP = pm.rows.filter(r => r.status === "pend").length + pm.ecSolo.length;
@@ -986,8 +988,8 @@ function cargaModel() {
   const pagBanco = b => D.pagos.filter(p => p.banco === b);
   for (const b of ["BCHILE", "SCOTIA"]) { const ps = pagBanco(b), mv = D.cartola_cargos.filter(r => r.banco === b);
     R.push(imp("pagos:" + b, {grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · todos los pagos", archivo: A["pagos:" + b] || (ps[0] ? ps[0].archivo : "") || (mv[0] ? mv[0].archivo : ""),
-      n: mv.length || ps.length, unidad: mv.length ? `pagos (${ps.length} de tarjeta)` : "pagos de tarjeta", masivos: b === "SCOTIA",
-      nota: mv.length || ps.length ? "" : "Importa la cartola de la cuenta corriente " + (b === "BCHILE" ? "(PDF del Banco de Chile)" : "(Excel de Scotiabank)") + ": se leen todos sus cargos (pagos de tarjeta, pagos masivos, transferencias, impuestos y comisiones) para conciliarlos en Pagos"})); }
+      n: mv.length || ps.length, unidad: mv.length ? `pagos (${ps.length} de tarjeta)` : "pagos de tarjeta", masivos: b === "SCOTIA", estado: ps.length && !mv.length ? "rev" : undefined,
+      nota: ps.length && !mv.length ? "Importada con una versión anterior que solo guardaba los pagos de tarjeta: usa Reemplazar… con la misma cartola para ver todos sus cargos en Pagos" : mv.length || ps.length ? "" : "Importa la cartola de la cuenta corriente " + (b === "BCHILE" ? "(PDF del Banco de Chile)" : "(Excel de Scotiabank)") + ": se leen todos sus cargos (pagos de tarjeta, pagos masivos, transferencias, impuestos y comisiones) para conciliarlos en Pagos"})); }
   const cc = D.cartola_cargos.filter(r => !["BCHILE", "SCOTIA"].includes(r.banco)).length;
   R.push(imp("cartola", {grupo: "Cartolas bancarias", fuente: "Cartola débito u otra cuenta", archivo: A.cartola, n: cc, unidad: "cargos", nota: "Elige el banco arriba. Las cuentas corrientes de Banco de Chile y Scotiabank se importan en su fila"}));
   // 3. respaldos para conciliar cargos
