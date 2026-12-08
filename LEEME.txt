@@ -37,6 +37,10 @@ Cómo cargar un mes
    En la fila "Scotiabank cuenta corriente · pagos de tarjeta" abre "Pagos masivos" e importa los Excel "consulta-nomina"
    de la web del banco (varios a la vez). Se calzan con la cartola por su número; las facturas del libro y las rendiciones
    de reembolso pagadas en una nómina quedan como "Pagada por nómina".
+   Pagos TGR (finiquitos): las líneas "PAGO IMPTO TGR" de la cartola se calzan con el archivo de finiquitos del MIDT
+   (FNQ MIDT). En la misma fila abre "Pagos TGR" e importa el MIDT; queda guardado para todos los meses. Cada pago
+   se concilia con la combinación de finiquitos que suma exactamente su monto, ratificados (o terminados, si no hay
+   ratificación) entre 30 días antes y 3 días después del pago. Un pago sin combinación queda pendiente.
 
 Importante al usarla localmente
 - El avance (clasificaciones, vínculos, conciliaciones) queda guardado en el navegador de este computador, separado por mes.

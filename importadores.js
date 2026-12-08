@@ -354,6 +354,21 @@
       pagos, total: pagos.reduce((a, p) => a + p.monto, 0), cuando: stamp()};
   }
 
+  /* ---------- finiquitos del MIDT (Mi DT, Dirección del Trabajo) ----------
+     Los finiquitos se pagan por TGR ("PAGO IMPTO TGR <rut>" en la cartola). El reporte trae un trabajador por fila:
+     RUT y nombre del trabajador, fechas de contrato, fecha de ratificación, causal y MONTO A PAGAR. */
+  async function parseMidt(file) {
+    const T = tableFrom(await readBook(file), ["RUT TRABAJADOR", "MONTO A PAGAR"]);
+    if (!T) throw new Error(file.name + ': no parece un reporte de finiquitos del MIDT (faltan las columnas "RUT TRABAJADOR" y "MONTO A PAGAR")');
+    const c = {rut: T.col("RUT TRABAJADOR"), n: T.col("NOMBRE TRABAJADOR"), ini: T.col("FECHA INICIO CONTRATO"), fin: T.col("FECHA FIN CONTRATO"), rat: T.col("FECHA DE RATIFICACION DEL FINIQUITO"),
+      cau: T.col("CAUSAL FINIQUITO"), m: T.col("MONTO A PAGAR"), res: T.col("EXISTE RESERVA DE DERECHOS")};
+    const rows = T.rows.filter(r => val(r, c.rut)).map(r => { const m = val(r, c.m); return {rut: String(val(r, c.rut)).trim(), nombre: String(val(r, c.n) ?? "").replace(/\s+/g, " ").trim(),
+      inicio: dmy(val(r, c.ini)), fin: dmy(val(r, c.fin)), ratificacion: val(r, c.rat) ? dmy(val(r, c.rat)) : "", causal: String(val(r, c.cau) ?? "").replace(/\s+/g, " ").trim(),
+      monto: typeof m === "number" ? m : numCl(m), reserva: String(val(r, c.res) ?? "").trim(), archivo: file.name}; });
+    if (!rows.length) throw new Error(file.name + ": el reporte del MIDT no trae finiquitos");
+    return rows;
+  }
+
   // viajes de Cabify o Uber ("Cabify clasificado" / "Uber clasificado": hojas Consumption reports y PARAMS)
   // número con punto o coma decimal ("4718.00", "4.718,00", "13293")
   function numAny(v) {
@@ -523,6 +538,11 @@
   let CAT = {};
   try { CAT = JSON.parse(localStorage.getItem(CKEY) || "{}"); } catch (e) { CAT = {}; }
   const saveCat = () => localStorage.setItem(CKEY, JSON.stringify(CAT));
+  // finiquitos del MIDT: no son de un mes (un reporte de septiembre trae finiquitos que se pagan en octubre), se acumulan
+  const MKEY = "gastosTCprod:midt";
+  let MIDT = []; try { MIDT = JSON.parse(localStorage.getItem(MKEY) || "[]"); } catch (e) { MIDT = []; }
+  const llaveMidt = r => `${r.rut}|${r.fin}|${r.monto}`;
+  D.midt = MIDT;
   if (!CAT.plan || !CAT.centros) { // traspaso único desde lo importado antes por mes (mayor y clasificación)
     const PRE = "gastosTCprod:imports:", ks = [];
     for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(PRE)) ks.push(k); }
@@ -762,6 +782,20 @@
       saveImp();
       return {ok, errs};
     },
+    // reportes de finiquitos del MIDT: se pueden elegir varios; un finiquito que ya estaba (mismo RUT, fecha de término y monto) se actualiza
+    async midt(files) {
+      const ok = [], errs = [];
+      for (const f of files) {
+        try { const rows = await parseMidt(f); let nuevos = 0;
+          for (const r of rows) { const i = MIDT.findIndex(x => llaveMidt(x) === llaveMidt(r)); if (i >= 0) MIDT[i] = r; else { MIDT.push(r); nuevos++; } }
+          ok.push(`${f.name}: ${rows.length} finiquitos (${nuevos} nuevos)`); }
+        catch (e) { errs.push(e.message); }
+      }
+      if (!ok.length) throw new Error(errs.join("\n"));
+      localStorage.setItem(MKEY, JSON.stringify(MIDT));
+      return {ok, errs};
+    },
+    quitarMidt(archivo) { MIDT = MIDT.filter(r => r.archivo !== archivo); localStorage.setItem(MKEY, JSON.stringify(MIDT)); },
     // "pagos:BCHILE" o "movilidad:UBER" quitan solo ese banco o esa fuente
     quitar(fuente) {
       const [k, sub] = fuente.split(":");

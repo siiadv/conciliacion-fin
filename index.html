@@ -471,6 +471,10 @@ function resolve(c) {
       return {...base, status: x && x.estado === "ok" ? "ok" : "pend", via: "Pago masivo", fuente: "Pago masivo", nomina: x && x.nom,
         detalle: x && x.nom ? `Nómina «${x.nom.nombre || x.nom.archivo}» · ${x.nom.pagos.length} pago${x.nom.pagos.length > 1 ? "s" : ""}` : "", contra: x && x.nom ? x.monto : null, contraTxt: "Nómina",
         nota: !x || !x.nom ? "Falta la nómina: impórtala en Archivos del mes > Pagos masivos" : x.estado === "dif" ? "La nómina no cuadra con el cargo" : "", lines: []}; }
+    const fq = TGRFIN().porCargo.get(c.id);
+    if (fq) return {...base, status: "ok", via: "Finiquitos del MIDT", fuente: "Finiquitos (TGR)", finiquitos: fq, detalle: fq.map(f => f.nombre).join(", "), contra: fq.reduce((a, f) => a + f.monto, 0),
+      contraTxt: fq.length + (fq.length > 1 ? " finiquitos" : " finiquito"), lines: []};
+    if (TGR_RX.test(c.desc)) return {...base, status: "pend", via: "", fuente: "Por conciliar", nota: "Pago a TGR: si son finiquitos, importa el reporte del MIDT en Archivos del mes > Pagos TGR; si es un impuesto, clasifícalo con su cuenta", lines: []};
     const ml = MOVLIB.get(c.id);
     if (ml) return {...base, status: "ok", via: "Libro de compra (RUT y monto)", fuente: "Libro de compra", detalle: ml.map(d => d.razon + " F" + d.folio).join(", "), contra: ml.reduce((a, d) => a + d.total, 0), contraTxt: ml.length + (ml.length > 1 ? " facturas" : " factura"), lines: []};
     if (/^COMISION|^IVA COMISION/i.test(c.desc)) return {...base, status: "ok", via: "Regla bancaria", fuente: "Cargo bancario", lines: [{cuenta: S.cfg.ctaBanco, cc: S.cfg.ccBanco, glosa: c.desc.slice(0, 60), monto: amt}]};
@@ -688,7 +692,7 @@ const subId = k => "c-sub-" + k.replace(/[^a-z0-9]/gi, "_");
 function grupoCargo(c, r) { if (cardById[c.card].virtual) return "cart:" + c.card; return r.fuente === "Libro de compra" ? "libro" : r.fuente === "Rendición" ? "rend" : "tc"; }
 let VIEW = "resumen", TAB = "all", FILT = {card: "", fuente: "", q: ""}, SEL = new Set(), OPEN = null, OPENP = null;
 // Libro de compra: ver las facturas (por defecto) o los cargos vinculados; OPENF = factura abierta en el panel
-let MASOPEN = sessionStorage.getItem("gastosTCprod:masopen") === "1", MASEXP = new Set();
+let MASOPEN = sessionStorage.getItem("gastosTCprod:masopen") === "1", MASEXP = new Set(), TGROPEN = sessionStorage.getItem("gastosTCprod:tgropen") === "1";
 let LV = {libro: "docs", rend: "docs"}, FT = "all", FQ = "", OPENF = null, SELD = new Set();
 
 function counts() {
@@ -1049,7 +1053,7 @@ function vCarga() {
         ${sig && r.irMes && r.estado !== "ok" ? `<button class="sm" data-irmes="${r.irMes}">Ir a ${esc(mesLabel(r.irMes))}</button>` : ""}
         ${r.quitar ? `<div><button class="lnk" data-quitar="${r.quitar}">quitar importación</button></div>` : ""}
         ${r.quitarTarjeta ? `<div><button class="lnk" data-notarj="${r.quitarTarjeta}">no se espera este mes</button></div>` : ""}</td></tr>`;
-      if (r.masivos) h += masivosFila();
+      if (r.masivos) h += masivosFila() + tgrFila();
     }
     h += `</table></section>`;
   }
@@ -1126,6 +1130,50 @@ function masivosFila() {
   }
   return h + `</table></div></td></tr>`;
 }
+/* ---------- pagos TGR: finiquitos del MIDT ----------
+   Cada "PAGO IMPTO TGR" de la cartola se calza con una combinación de finiquitos del MIDT que sume exacto el monto,
+   ratificados (o terminados, si no hay ratificación) entre 30 días antes y 3 días después del pago. Se recorren los pagos por fecha. */
+const TGR_RX = /\bTGR\b/i;
+let _TGRF = null, _TGRK = "";
+function TGRFIN() {
+  const pagos = CHARGES.filter(c => c.src === "cartola" && c.kind === "movimiento" && TGR_RX.test(c.desc)).sort((a, b) => a.fecha.localeCompare(b.fecha) || b.monto - a.monto);
+  const key = pagos.map(c => c.id).join() + "|" + D.midt.length;
+  if (_TGRF && _TGRK === key) return _TGRF;
+  const usados = new Set(), porCargo = new Map();
+  const ref = f => f.ratificacion || f.fin;
+  for (const c of pagos) {
+    const cands = D.midt.filter(f => !usados.has(f) && f.monto > 0 && ref(f) && (() => { const d = (new Date(c.fecha) - new Date(ref(f))) / 864e5; return d >= -3 && d <= 30; })())
+      .sort((a, b) => Math.abs(new Date(c.fecha) - new Date(ref(a))) - Math.abs(new Date(c.fecha) - new Date(ref(b))));
+    const sel = subsetSum(cands.map(f => ({total: f.monto, f})), c.monto, 1, 6), hit = sel && sel.map(x => x.f);
+    if (hit) { hit.forEach(f => usados.add(f)); porCargo.set(c.id, hit); }
+  }
+  _TGRK = key; return _TGRF = {pagos, porCargo, usados};
+}
+function tgrFila() {
+  const T = TGRFIN(), n = T.pagos.length, ok = T.porCargo.size;
+  const res = !n && !D.midt.length ? '<span class="tag t-mute">Sin pagos TGR</span>' : `${n - ok ? `<span class="tag t-pend">${n - ok} sin finiquitos</span>` : ""}${n && ok === n ? '<span class="tag t-ok">Todos con finiquitos</span>' : ""}`;
+  let h = `<tr class="masivos-tog"><td colspan="5"><button class="lnk" data-tgropen>${TGROPEN ? "▾" : "▸"} Pagos TGR (finiquitos del MIDT) · ${n} en la cartola · ${D.midt.length} finiquito${D.midt.length === 1 ? "" : "s"} importado${D.midt.length === 1 ? "" : "s"}</button> ${res}</td></tr>`;
+  if (!TGROPEN) return h;
+  const pend = D.midt.filter(f => !T.usados.has(f) && f.monto > 0);
+  h += `<tr class="masivos-panel"><td colspan="5"><div class="masivos">
+   <div class="card-h"><div><b>Pagos TGR · finiquitos del MIDT</b><div class="hint">Los finiquitos se pagan por TGR ("PAGO IMPTO TGR" en la cartola), a veces varios en un solo pago.
+     Importa el reporte de finiquitos del MIDT (puedes elegir varios meses a la vez; quedan guardados para los meses siguientes): la app busca la combinación de finiquitos que suma exacto cada pago,
+     ratificados hasta 30 días antes del pago. Un pago TGR que no calce puede ser un impuesto: clasifícalo en Pagos.</div></div>
+     <div><button class="sm pri" data-imp="midt">Importar MIDT…</button></div></div>
+   <table class="small"><tr><th>Fecha</th><th>Línea de la cartola</th><th class="n">Pago</th><th>Finiquitos</th><th>Estado</th></tr>`;
+  for (const c of T.pagos) { const fq = T.porCargo.get(c.id);
+    h += `<tr><td class="d">${fdate(c.fecha)}</td><td>${esc(c.desc)}</td><td class="n">${clp(c.monto)}</td>
+      <td>${fq ? fq.map(f => `${esc(f.nombre)} <span class="muted">${esc(f.rut)} · ratif. ${fdate(f.ratificacion) || "—"} · ${clp(f.monto)}</span>`).join("<br>") : '<span class="muted">—</span>'}</td>
+      <td>${fq ? '<span class="tag t-ok">Cuadra</span>' : '<span class="tag t-pend">Sin combinación</span>'}</td></tr>`; }
+  if (!T.pagos.length) h += `<tr><td colspan="5" class="muted">No hay pagos TGR en la cartola de ${esc(D.periodo_label)}${D.masivos.length || CHARGES.some(c => c.card === "CART-SCOTIA") ? "" : " (importa la cartola Scotiabank arriba)"}.</td></tr>`;
+  if (pend.length) {
+    h += `<tr><td colspan="5"><b class="small">Finiquitos importados sin pago en ${esc(D.periodo_label)}</b> <span class="muted small">(pagados en otro mes o aún no pagados)</span></td></tr>`;
+    for (const f of pend.sort((a, b) => String(b.ratificacion || b.fin).localeCompare(String(a.ratificacion || a.fin))))
+      h += `<tr><td class="d">${fdate(f.ratificacion || f.fin)}</td><td>${esc(f.nombre)} <span class="muted">${esc(f.rut)}</span><div class="muted">${esc(f.causal)}${f.ratificacion ? "" : " · sin ratificar"}</div></td><td class="n">${clp(f.monto)}</td><td class="muted">${esc(f.archivo)}</td><td><span class="tag t-mute">Sin pago</span></td></tr>`;
+  }
+  const archivos = [...new Set(D.midt.map(f => f.archivo))];
+  return h + `</table>${archivos.length ? `<div class="small muted" style="margin-top:6px">Reportes: ${archivos.map(a => `${esc(a)} <button class="lnk" data-quitarmidt="${esc(a)}">quitar</button>`).join(" · ")}</div>` : ""}</div></td></tr>`;
+}
 function mesLabel(m) { if (!m) return ""; const [y, mm] = m.split("-").map(Number); return ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"][mm - 1] + " " + y; }
 function cargaFaltan() { return cargaModel().filter(r => r.estado === "falta").length; }
 
@@ -1134,9 +1182,9 @@ let IMPLOG = "";
 function bindImport() {
   const inp = $("#impFile"); if (!inp) return;
   const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls",
-    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv", params: ".xlsx,.xls", nominas: ".xls,.xlsx"};
+    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv", params: ".xlsx,.xls", nominas: ".xls,.xlsx", midt: ".xlsx,.xls,.csv"};
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = () => {
-    const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc" || f === "nominas"; inp.value = "";
+    const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc" || f === "nominas" || f === "midt"; inp.value = "";
     inp.onchange = () => runImport(f, [...inp.files], f === "cartola" ? $("#impBanco").value : null);
     inp.click();
   });
@@ -1153,7 +1201,7 @@ async function runImport(f, files, banco) {
   IMPLOG = "Leyendo " + files.map(x => x.name).join(", ") + "…"; render();
   try {
     const [k, sub] = f.split(":");
-    const r = k === "tc" || k === "nominas" ? await IMPORTADORES[k](files) : await IMPORTADORES[k](files[0], sub || banco);
+    const r = k === "tc" || k === "nominas" || k === "midt" ? await IMPORTADORES[k](files) : await IMPORTADORES[k](files[0], sub || banco);
     sessionStorage.setItem("gastosTCprod:implog", "Importado: " + r.ok.join("; ") + (r.errs.length ? "\nNo se pudo leer: " + r.errs.join("\n") : ""));
     sessionStorage.setItem("gastosTCprod:vista", VIEW);
     location.reload();
@@ -1180,6 +1228,8 @@ function openDrawer(id) {
    <div class="amt">${money(c.monto, c.moneda)} <small>${c.moneda}</small>${c.moneda === "USD" ? `<div class="small muted">= ${clp(r.amt)}</div>` : ""}</div></div>
   ${r.calce ? `<div class="calce-t">Calce con la contrapartida</div>${calceHtml(r.calce, "Monto del cargo", "Contrapartida", r.contraTxt)}` : ""}
   ${r.detalle ? `<div class="small" style="margin-top:4px">${esc(r.detalle)}</div>` : ""}${r.nota ? `<div class="flag">${esc(r.nota)}</div>` : ""}
+  ${r.finiquitos ? `<div class="sec"><b>Finiquitos del MIDT pagados en este cargo</b><table class="small"><tr><th>Trabajador</th><th>Término · ratificación</th><th>Causal</th><th class="n">Monto</th></tr>${r.finiquitos.map(f =>
+    `<tr><td>${esc(f.nombre)}<div class="muted">${esc(f.rut)}</div></td><td>${fdate(f.fin)} · ${fdate(f.ratificacion) || "sin ratificar"}</td><td class="muted">${esc(f.causal)}</td><td class="n">${clp(f.monto)}</td></tr>`).join("")}</table></div>` : ""}
   ${r.nomina ? `<div class="sec"><b>Detalle de la nómina</b><table class="small"><tr><th>Beneficiario</th><th>Descripción</th><th class="n">Monto</th><th>Concilia con</th></tr>${r.nomina.pagos.map(p =>
     `<tr><td>${esc(p.nombre)}<div class="muted">${esc(p.rut)}</div></td><td>${esc(p.desc || "—")}</td><td class="n">${clp(p.monto)}</td><td>${NOMDOC().pago.has(p) ? `<span class="tag t-ok">${esc(NOMDOC().pago.get(p))}</span>` : '<span class="muted">—</span>'}</td></tr>`).join("")}</table></div>` : ""}
   ${r.flags.map(f => `<div class="flag">⚠ ${esc(f)}</div>`).join("")}
@@ -1394,6 +1444,9 @@ function bind() {
   if ($("#dSelNoTC")) $("#dSelNoTC").onclick = () => { const n = SELD.size;
     for (const ky of SELD) { const [k, i] = ky.split(":"), d = DOCK[k].lista()[+i]; if (d) S.sinTC[DOCK[k].key(d, +i)] = true; }
     SELD.clear(); save(); listo(n + (n > 1 ? " marcadas" : " marcada") + " como Sin tarjeta"); };
+  m.querySelectorAll("[data-tgropen]").forEach(b => b.onclick = () => { TGROPEN = !TGROPEN; sessionStorage.setItem("gastosTCprod:tgropen", TGROPEN ? "1" : "0"); render(); });
+  m.querySelectorAll("[data-quitarmidt]").forEach(b => b.onclick = () => { if (!confirm("¿Quitar los finiquitos del reporte " + b.dataset.quitarmidt + "? Afecta a todos los meses.")) return;
+    IMPORTADORES.quitarMidt(b.dataset.quitarmidt); sessionStorage.setItem("gastosTCprod:vista", VIEW); location.reload(); });
   m.querySelectorAll("[data-masopen]").forEach(b => b.onclick = () => { MASOPEN = !MASOPEN; sessionStorage.setItem("gastosTCprod:masopen", MASOPEN ? "1" : "0"); render(); });
   m.querySelectorAll("[data-masexp]").forEach(tr => tr.onclick = ev => { if (ev.target.closest("button")) return; const k = tr.dataset.masexp; MASEXP.has(k) ? MASEXP.delete(k) : MASEXP.add(k); render(); });
   m.querySelectorAll("[data-lv]").forEach(b => b.onclick = () => { LV[SUB] = b.dataset.lv; OPEN = OPENF = null; SELD.clear(); render(); });
