@@ -289,9 +289,9 @@ function loadState() {
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); $("#saved").textContent = "Guardado " + new Date().toLocaleTimeString("es-CL"); }
 
 /* ---------- cargos y emparejamientos automáticos ---------- */
-const CARGO_KINDS = new Set(["compra", "comision", "interes", "impuesto", "traspaso"]);
+const CARGO_KINDS = new Set(["movimiento", "compra", "comision", "interes", "impuesto", "traspaso"]);
 const CHARGES = D.ec_tx.filter(x => CARGO_KINDS.has(x.kind) && !(x.kind === "traspaso" && cardById[x.card].moneda === "USD"));
-const KIND_LABEL = {compra: "Compra", comision: "Comisión", interes: "Interés", impuesto: "Impuesto", traspaso: "Traspaso int."};
+const KIND_LABEL = {movimiento: "Pago", compra: "Compra", comision: "Comisión", interes: "Interés", impuesto: "Impuesto", traspaso: "Traspaso int."};
 
 // 1) clasificación manual existente (Excel "Clasificación TC Bancos")
 const CLAS = new Map();
@@ -391,6 +391,19 @@ const LIBRO = new Map();
   }
 })();
 
+// 3b) transferencias de la cuenta corriente con el RUT del proveedor en la glosa: facturas de ese RUT que suman el monto
+const MOVLIB = new Map();
+(function matchMovLibro() {
+  const used = new Set(), rb = s => String(s || "").replace(/[^0-9kK]/g, "").toUpperCase().replace(/^0+/, "");
+  for (const c of CHARGES.filter(c => c.kind === "movimiento" && c.cart && c.cart.mov === "otro")) {
+    const m = c.desc.match(/\b(\d{7,8}-[\dkK])\b/); if (!m) continue;
+    const ds = D.libro_compra.map((d, i) => ({...d, i})).filter(d => !used.has(d.i) && rb(d.rut) === rb(m[1]));
+    const one = ds.filter(d => Math.abs(d.total - c.monto) < 1);
+    const hit = one.length ? one.slice(0, 1) : Math.abs(ds.reduce((a, d) => a + d.total, 0) - c.monto) < 1 ? ds : subsetSum(ds, c.monto, 1);
+    if (hit && hit.length) { hit.forEach(d => used.add(d.i)); MOVLIB.set(c.id, hit); }
+  }
+})();
+
 // 4) Rendiciones
 const REND = new Map(), REND_DUP = new Set();
 for (const r of D.rendiciones) { const k = String(r.id); if (REND.has(k)) REND_DUP.add(k); else REND.set(k, r); }
@@ -448,6 +461,20 @@ function resolve(c) {
     if (o.modo === "rendicion") { const r = o.idx != null && D.rendiciones[o.idx] && String(D.rendiciones[o.idx].id) === String(o.id) ? D.rendiciones[o.idx] : REND.get(String(o.id));
       return {...base, status: "ok", via: "Manual", fuente: "Rendición", rend: r, detalle: "ID " + o.id + " " + (r ? r.persona + " · " + r.desc : ""), contra: rendCLP(r), contraTxt: "Rendición " + o.id, lines: [{cuenta: r.cuenta, cc: r.cc, glosa: ("Rend " + o.id + " " + r.desc).slice(0, 60), monto: amt}]}; }
     if (o.modo === "movilidad") { const ms = o.idx.map(i => D.movilidad[i]); return {...base, status: "ok", via: "Manual", fuente: ms[0].fuente === "UBER" ? "Uber" : "Cabify", contra: movCLP(ms), contraTxt: ms.length + (ms.length > 1 ? " viajes" : " viaje"), lines: movLines(c, ms, amt)}; }
+  }
+  if (c.src === "cartola" && c.kind === "movimiento") {
+    const k = c.cart;
+    if (k.mov === "pagotc") { const p = pagosModel().rows.find(p => p.banco === k.banco && p.fecha === c.fecha && Math.abs(p.monto - c.monto) < 1);
+      return {...base, status: p && p.status === "ok" ? "ok" : "pend", via: "Pago de tarjeta", fuente: "Pago de tarjeta", detalle: p && p.ec ? "Pago del EC " + fdate(p.ec.fecha) : "",
+        nota: p && p.status === "ok" ? "" : "Concílialo en Pagos > TCs > Pagos (contra el pago del EC y el mayor)", lines: []}; }
+    if (k.mov === "masivo") { const x = masivosModel().cartola.find(x => x.id === k.masivo_id);
+      return {...base, status: x && x.estado === "ok" ? "ok" : "pend", via: "Pago masivo", fuente: "Pago masivo", nomina: x && x.nom,
+        detalle: x && x.nom ? `Nómina «${x.nom.nombre || x.nom.archivo}» · ${x.nom.pagos.length} pago${x.nom.pagos.length > 1 ? "s" : ""}` : "", contra: x && x.nom ? x.monto : null, contraTxt: "Nómina",
+        nota: !x || !x.nom ? "Falta la nómina: impórtala en Archivos del mes > Pagos masivos" : x.estado === "dif" ? "La nómina no cuadra con el cargo" : "", lines: []}; }
+    const ml = MOVLIB.get(c.id);
+    if (ml) return {...base, status: "ok", via: "Libro de compra (RUT y monto)", fuente: "Libro de compra", detalle: ml.map(d => d.razon + " F" + d.folio).join(", "), contra: ml.reduce((a, d) => a + d.total, 0), contraTxt: ml.length + (ml.length > 1 ? " facturas" : " factura"), lines: []};
+    if (/^COMISION|^IVA COMISION/i.test(c.desc)) return {...base, status: "ok", via: "Regla bancaria", fuente: "Cargo bancario", lines: [{cuenta: S.cfg.ctaBanco, cc: S.cfg.ccBanco, glosa: c.desc.slice(0, 60), monto: amt}]};
+    return {...base, status: "pend", via: "", fuente: "Por conciliar", nota: "Vincúlalo con facturas del libro o una rendición, o clasifícalo con su cuenta", lines: []};
   }
   if (c.src === "cartola") {
     const k = c.cart;
@@ -558,7 +585,8 @@ function difTag(origen, v) {
     : `<span class="small ${k.tipo === "parcial" ? "t-part-tx" : "t-over-tx"}">dif. ${clp(k.dif)}<br>${k.tipo === "parcial" ? "parcial" : "sobrecargo"}</span>`;
 }
 let RES = new Map();
-function recompute() { RES = new Map(CHARGES.map(c => { const r = resolve(c); if (r.status === "ok" && r.contra != null) r.calce = calce(r.amt, r.contra); return [c.id, r]; })); }
+function resolveMov(c) { const r = resolve(c), o = S.over[c.id]; if (c.kind === "movimiento" && !(o && o.modo === "clasificar")) r.lines = []; return r; }
+function recompute() { RES = new Map(CHARGES.map(c => { const r = resolveMov(c); if (r.status === "ok" && r.contra != null) r.calce = calce(r.amt, r.contra); return [c.id, r]; })); }
 
 /* ---------- pagos ---------- */
 function pagosModel() {
@@ -653,7 +681,8 @@ const SUBS = {libro: {v: "cargos", t: "Libro de compra", d: "Cargos que se respa
   rend: {v: "cargos", t: "Rendiciones", d: "Cargos que se respaldan con una rendición de gastos. Haz clic en uno para vincularlo con su rendición y comparar montos."},
   tc: {v: "pagos", t: "TCs", d: "Cargos de los estados de cuenta que se clasifican directo (Cabify o Uber, reglas por comercio, comisiones y traspasos) y los pagos de cada tarjeta."}};
 for (const b of ["SCOTIA", "SCOTIA_DEB", ...D.cards.filter(k => k.virtual).map(k => k.banco).filter(b => !CART_NOM[b])])
-  SUBS["cart:CART-" + b] = {v: "pagos", t: CART_NOM[b] || "Cartola " + ((cardById["CART-" + b] || {}).titular || b), d: "Cargos directos de la cuenta corriente (débitos y comisiones) que no pasan por un estado de cuenta. Haz clic en uno para clasificarlo; entran al asiento del mes."};
+  SUBS["cart:CART-" + b] = {v: "pagos", t: CART_NOM[b] || "Cartola " + ((cardById["CART-" + b] || {}).titular || b), d: b === "SCOTIA_DEB" ? "Cargos de la cuenta débito que no pasan por un estado de cuenta. Haz clic en uno para clasificarlo o vincularlo con su rendición."
+    : "Todos los cargos de la cuenta corriente: pagos de tarjeta, pagos masivos (Proveedores y Remuneraciones), transferencias, impuestos y comisiones. Cada uno se concilia con su respaldo (EC, nómina, facturas del libro o rendición) o se clasifica. El número llega a 0 cuando todos están conciliados."};
 const subsDe = v => Object.keys(SUBS).filter(k => SUBS[k].v === v);
 const subId = k => "c-sub-" + k.replace(/[^a-z0-9]/gi, "_");
 function grupoCargo(c, r) { if (cardById[c.card].virtual) return "cart:" + c.card; return r.fuente === "Libro de compra" ? "libro" : r.fuente === "Rendición" ? "rend" : "tc"; }
@@ -943,11 +972,12 @@ function cargaModel() {
     estado: Object.keys(esp).length ? "opt" : "falta", opcional: !!Object.keys(esp).length, imp: "tc", nota: "Puedes elegir varios PDF a la vez (Banco de Chile y Scotiabank, nacional e internacional)"}));
   // 2. cartolas
   const pagBanco = b => D.pagos.filter(p => p.banco === b);
-  for (const b of ["BCHILE", "SCOTIA"]) { const ps = pagBanco(b);
-    R.push(imp("pagos:" + b, {grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · pagos de tarjeta", archivo: A["pagos:" + b] || (ps[0] ? ps[0].archivo : ""), n: ps.length, unidad: "pagos de TC", masivos: b === "SCOTIA",
-      nota: ps.length ? "" : "Importa la cartola de la cuenta corriente " + (b === "BCHILE" ? "(PDF del Banco de Chile)" : "(Excel de Scotiabank)") + "; se leen solo los pagos de tarjeta"})); }
-  const cc = D.cartola_cargos.length;
-  R.push(imp("cartola", {grupo: "Cartolas bancarias", fuente: "Cargos de cartola (débito y comisiones)", archivo: A.cartola, n: cc, unidad: "cargos", nota: "Elige el banco arriba. Si es la cuenta corriente de Banco de Chile o Scotiabank, también se leen sus pagos de tarjeta"}));
+  for (const b of ["BCHILE", "SCOTIA"]) { const ps = pagBanco(b), mv = D.cartola_cargos.filter(r => r.banco === b);
+    R.push(imp("pagos:" + b, {grupo: "Cartolas bancarias", fuente: (b === "BCHILE" ? "Banco de Chile" : "Scotiabank") + " cuenta corriente · todos los pagos", archivo: A["pagos:" + b] || (ps[0] ? ps[0].archivo : "") || (mv[0] ? mv[0].archivo : ""),
+      n: mv.length || ps.length, unidad: mv.length ? `pagos (${ps.length} de tarjeta)` : "pagos de tarjeta", masivos: b === "SCOTIA",
+      nota: mv.length || ps.length ? "" : "Importa la cartola de la cuenta corriente " + (b === "BCHILE" ? "(PDF del Banco de Chile)" : "(Excel de Scotiabank)") + ": se leen todos sus cargos (pagos de tarjeta, pagos masivos, transferencias, impuestos y comisiones) para conciliarlos en Pagos"})); }
+  const cc = D.cartola_cargos.filter(r => !["BCHILE", "SCOTIA"].includes(r.banco)).length;
+  R.push(imp("cartola", {grupo: "Cartolas bancarias", fuente: "Cartola débito u otra cuenta", archivo: A.cartola, n: cc, unidad: "cargos", nota: "Elige el banco arriba. Las cuentas corrientes de Banco de Chile y Scotiabank se importan en su fila"}));
   // 3. respaldos para conciliar cargos
   const lib = D.libro_compra.filter(x => !x.mes_anterior).length;
   R.push(imp("libro", {grupo: "Respaldos de los cargos", fuente: "Libro de compra", archivo: A.libro, n: lib, unidad: "documentos"}));
@@ -983,7 +1013,7 @@ function vCarga() {
     return [...t].sort(); })();
   const DESC = {
     "Estados de cuenta TC": "Un estado de cuenta por tarjeta.",
-    "Cartolas bancarias": "Pagos de tarjeta en las cuentas corrientes y cargos directos de la cartola.",
+    "Cartolas bancarias": "Todos los pagos de las cuentas corrientes (tarjetas, pagos masivos, transferencias, impuestos) y la cartola débito. Se concilian en 2 · Conciliación > Pagos.",
     "Respaldos de los cargos": "Documentos con que se concilia cada cargo.",
     "Contabilidad": "Mayor de las cuentas de tarjeta.",
   };
@@ -1150,6 +1180,8 @@ function openDrawer(id) {
    <div class="amt">${money(c.monto, c.moneda)} <small>${c.moneda}</small>${c.moneda === "USD" ? `<div class="small muted">= ${clp(r.amt)}</div>` : ""}</div></div>
   ${r.calce ? `<div class="calce-t">Calce con la contrapartida</div>${calceHtml(r.calce, "Monto del cargo", "Contrapartida", r.contraTxt)}` : ""}
   ${r.detalle ? `<div class="small" style="margin-top:4px">${esc(r.detalle)}</div>` : ""}${r.nota ? `<div class="flag">${esc(r.nota)}</div>` : ""}
+  ${r.nomina ? `<div class="sec"><b>Detalle de la nómina</b><table class="small"><tr><th>Beneficiario</th><th>Descripción</th><th class="n">Monto</th><th>Concilia con</th></tr>${r.nomina.pagos.map(p =>
+    `<tr><td>${esc(p.nombre)}<div class="muted">${esc(p.rut)}</div></td><td>${esc(p.desc || "—")}</td><td class="n">${clp(p.monto)}</td><td>${NOMDOC().pago.has(p) ? `<span class="tag t-ok">${esc(NOMDOC().pago.get(p))}</span>` : '<span class="muted">—</span>'}</td></tr>`).join("")}</table></div>` : ""}
   ${r.flags.map(f => `<div class="flag">⚠ ${esc(f)}</div>`).join("")}
   ${cl ? `<div class="small muted" style="margin-top:6px">Clasificación TC: ${esc([cl.bu, cl.glosa, cl.cuenta, cl.cc].filter(Boolean).join(" · "))}</div>` : ""}
   ${r.lines.length ? `<div class="sec"><b>Asiento de este cargo</b><table class="small"><tr><th>Cuenta · centro de costo</th><th>Glosa</th><th class="n">Debe</th></tr>${r.lines.map(l => `<tr><td>${cuentaHtml(l)}</td><td>${esc(l.glosa)}${l.aux ? `<div class="muted">aux ${esc(l.aux)} · doc ${esc(l.numDoc)}</div>` : ""}</td><td class="n">${clp(l.monto)}</td></tr>`).join("")}
@@ -1232,7 +1264,7 @@ function docLinks(k) {
   for (const c of CHARGES) {
     const o = S.over[c.id], r = RES.get(c.id);
     let idx = [];
-    if (k === "libro") idx = o && o.modo === "libro" ? o.docs : !o && LIBRO.has(c.id) && r.fuente === "Libro de compra" ? LIBRO.get(c.id).docs.map(d => d.i) : [];
+    if (k === "libro") idx = o && o.modo === "libro" ? o.docs : !o && LIBRO.has(c.id) && r.fuente === "Libro de compra" ? LIBRO.get(c.id).docs.map(d => d.i) : !o && MOVLIB.has(c.id) ? MOVLIB.get(c.id).map(d => d.i) : [];
     else if (r.fuente === "Rendición" && r.status === "ok" && r.rend) { const i = L.indexOf(r.rend); if (i >= 0) idx = [i]; }
     for (const i of idx) m.set(i, {c, manual: !!o});
   }

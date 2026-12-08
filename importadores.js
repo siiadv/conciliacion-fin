@@ -242,7 +242,9 @@
     return k ? k.id : null;
   }
 
-  async function parseCartola(file, bancoKey) {
+  // todos = true (cuenta corriente): se guardan TODOS los cargos de la cartola; los que no son gasto (pagos de tarjeta, pagos masivos,
+  // transferencias, impuestos...) quedan marcados como movimiento para conciliarlos con su respaldo, sin asiento automático
+  async function parseCartola(file, bancoKey, todos) {
     const B = BANCOS[bancoKey];
     let rows = [];
     if (/\.pdf$/i.test(file.name)) {
@@ -270,7 +272,8 @@
       }
     }
     const total = rows.length;
-    rows = rows.filter(r => !PAGO_TC.test(r.desc) && !NO_GASTO.test(r.desc)); // pagos de tarjeta van en Pagos; el resto no es gasto
+    if (todos) rows = rows.map(r => PAGO_TC.test(r.desc) ? {...r, mov: "pagotc"} : MASIVO.test(r.desc.trim()) ? {...r, mov: "masivo", masivo_id: r.desc.trim().match(MASIVO)[2]} : NO_GASTO.test(r.desc) || /IMPTO|IMPUESTO|ALTOVALOR|PAGO POR SWEB/i.test(r.desc) ? {...r, mov: "otro"} : r);
+    else rows = rows.filter(r => !PAGO_TC.test(r.desc) && !NO_GASTO.test(r.desc)); // débito: pagos de tarjeta van en Pagos; el resto no es gasto
     rows.excluidos = total - rows.length;
     const out = rows.map(r => ({...r, banco: bancoKey, banco_nombre: B.nombre, cuenta_banco: B.cuenta, archivo: file.name}));
     out.excluidos = rows.excluidos;
@@ -569,7 +572,7 @@
       archivo: r0.archivo, fecha_ec: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10), desde: D.periodo + "-01", hasta: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10), facturado: 0, virtual: true});
   }
   D.cartola_cargos.forEach((r, i) => D.ec_tx.push({id: `CART-${r.banco}-${String(i + 1).padStart(3, "0")}`, card: "CART-" + r.banco, fecha: r.fecha, ref: r.doc ?? "", desc: r.desc, monto: r.monto,
-    moneda: "CLP", kind: /SEGURO|MANTENCION|PLAN CTA/i.test(r.desc) ? "comision" : ["comision", "interes", "impuesto"].includes(kindOf(r.desc)) ? kindOf(r.desc) : "compra", src: "cartola", cart: r}));
+    moneda: "CLP", kind: r.mov ? "movimiento" : /SEGURO|MANTENCION|PLAN CTA/i.test(r.desc) ? "comision" : ["comision", "interes", "impuesto"].includes(kindOf(r.desc)) ? kindOf(r.desc) : "compra", src: "cartola", cart: r}));
 
   const stamp = () => new Date().toLocaleString("es-CL", {dateStyle: "short", timeStyle: "short"});
 
@@ -701,7 +704,8 @@
     catalogo(k) { return CAT[k] || null; },
     quitarCatalogo(k) { delete CAT[k]; saveCat(); },
     async cartola(file, banco) {
-      const rows = await parseCartola(file, banco), ok = [`${rows.length} cargos de ${BANCOS[banco].nombre} (${rows.excluidos} movimientos excluidos por no ser gasto: pagos de tarjeta, proveedores, traspasos, sueldos, inversiones)`];
+      const cc = !!CUENTA_TC[banco], rows = await parseCartola(file, banco, cc);
+      const ok = [cc ? `${rows.length} cargos de ${BANCOS[banco].nombre}` : `${rows.length} cargos de ${BANCOS[banco].nombre} (${rows.excluidos} movimientos excluidos por no ser gasto: pagos de tarjeta, proveedores, traspasos, sueldos, inversiones)`];
       ok.push(...confirmar(repetido("cartola", rows, banco)));
       IMP.cartola = IMP.cartola || {bancos: {}};
       IMP.cartola.bancos[banco] = {rows, archivo: file.name}; IMP.cartola.cuando = stamp();
@@ -713,11 +717,12 @@
     },
     async pagos(file, banco) {
       const rows = await parsePagos(file, banco);
-      if (!rows.length) throw new Error(file.name + ": no encontré pagos de tarjeta de crédito en esta cartola de " + BANCOS[banco].nombre);
       const aceptado = confirmar(repetido("pagos", rows, banco));
       IMP.pagos = IMP.pagos || {}; IMP.pagos[banco] = {rows, archivo: file.name, cuando: stamp()};
+      const todos = await parseCartola(file, banco, true);
+      IMP.cartola = IMP.cartola || {bancos: {}}; IMP.cartola.bancos[banco] = {rows: todos, archivo: file.name}; IMP.cartola.cuando = stamp();
       const mas = await guardarMasivos(file, banco); saveImp();
-      return {ok: [`${rows.length} pagos de tarjeta de ${BANCOS[banco].nombre}`].concat(mas, aceptado), errs: []};
+      return {ok: [`${todos.length} cargos de la cartola (${rows.length} pagos de tarjeta)`].concat(mas, aceptado), errs: []};
     },
     async movilidad(file, kind) {
       const rows = await parseMovilidad(file, kind);

@@ -30,6 +30,9 @@ Cómo cargar un mes
    (hojas Area, GrupoCuentas y Cuentas), y sirven para todos los meses. El centro de costo es área-grupo:
    XX-000 es el área y XX-YYY el grupo de cuentas dentro del área.
    Lo importado en el mes siguiente se usa solo como apoyo (EC emitidos, pagos, facturas tardías).
+   Cartola de la cuenta corriente (Banco de Chile o Scotiabank): se leen TODOS sus cargos, no solo los pagos de tarjeta.
+   Se concilian en 2 · Conciliación > Pagos > Cartola: pagos de tarjeta contra el EC, pagos masivos contra su nómina,
+   transferencias con el RUT del proveedor contra el libro de compra; el resto se vincula o se clasifica a mano.
    Pagos masivos: las líneas PROVEEDORES y REMUNERACION de la cartola Scotiabank cuenta corriente son nóminas.
    En la fila "Scotiabank cuenta corriente · pagos de tarjeta" abre "Pagos masivos" e importa los Excel "consulta-nomina"
    de la web del banco (varios a la vez). Se calzan con la cartola por su número; las facturas del libro y las rendiciones
