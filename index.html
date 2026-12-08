@@ -274,7 +274,7 @@ function loadState() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
   s = s || {};
-  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {};
+  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {}; s.sinTC = s.sinTC || {};
   s.cfg = Object.assign(structuredClone(DEFAULT_CFG), s.cfg || {});
   for (const c of D.cards) s.cfg.cards[c.id] = Object.assign({}, DEFAULT_CFG.cards[c.id], s.cfg.cards[c.id] || {});
   return s;
@@ -385,15 +385,20 @@ const LIBRO = new Map();
 })();
 
 // 4) Rendiciones
-const REND = new Map(D.rendiciones.map(r => [String(r.id), r]));
+const REND = new Map(), REND_DUP = new Set();
+for (const r of D.rendiciones) { const k = String(r.id); if (REND.has(k)) REND_DUP.add(k); else REND.set(k, r); }
+for (const k of REND_DUP) REND.delete(k);
 // sin clasificación del banco: una rendición con el mismo monto en pesos y fecha cercana (7 días), si es la única posible y tiene cuenta
 const RENDAUTO = new Map();
 (function matchRendAuto() {
-  const chs = CHARGES.filter(c => sinClas(c) && !pista(c) && !LIBRO.has(c.id) && cardById[c.card].moneda === "CLP"), used = new Set();
+  // también los cargos de cartola (débito): la rendición dice el ID, y si no, se calza por monto y fecha
+  const ridDe = c => { const v = c.cart && String(c.cart.id_rend ?? ""); return /^\d{3,6}$/.test(v) && REND.has(v) ? v : null; };
+  const used = new Set(CHARGES.map(ridDe).filter(Boolean).map(v => REND.get(v)));
+  const chs = CHARGES.filter(c => (sinClas(c) && !pista(c) && !LIBRO.has(c.id) || c.src === "cartola" && c.kind === "compra" && c.monto > 0 && !ridDe(c)) && cardById[c.card].moneda === "CLP");
   for (const c of chs) {
-    const rs = D.rendiciones.filter(r => !used.has(String(r.id)) && (!r.divisa || r.divisa === "CLP") && Math.abs(r.monto - c.monto) < 0.5 && r.fecha && daysBetween(r.fecha, c.fecha) <= 7 && isCuenta(r.cuenta));
+    const rs = D.rendiciones.filter(r => !used.has(r) && (!r.divisa || r.divisa === "CLP") && Math.abs(r.monto - c.monto) < 0.5 && r.fecha && daysBetween(r.fecha, c.fecha) <= 7 && (isCuenta(r.cuenta) || c.src === "cartola" && isCuenta(c.cart.cuenta)));
     if (rs.length !== 1 || chs.filter(o => Math.abs(o.monto - c.monto) < 0.5 && daysBetween(rs[0].fecha, o.fecha) <= 7).length !== 1) continue;
-    used.add(String(rs[0].id)); RENDAUTO.set(c.id, rs[0]);
+    used.add(rs[0]); RENDAUTO.set(c.id, rs[0]);
   }
 })();
 function rendIdOf(r) { const m = norm([r.glosa, r.cuenta, r.cuenta_desc, r.bu].join(" ")).match(/ID\s*:?\s*(\d{3,6})/); return m ? m[1] : null; }
@@ -433,16 +438,21 @@ function resolve(c) {
     if (o.modo === "clasificar") return {...base, status: "ok", via: "Manual", fuente: "Clasificado", lines: [{cuenta: o.cuenta, cc: o.cc, glosa: o.glosa || c.desc, monto: amt}]};
     if (o.modo === "libro") { const docs = o.docs.map(i => D.libro_compra[i]); const s = docs.reduce((a, d) => a + d.total, 0);
       return {...base, status: "ok", via: "Manual", fuente: "Libro de compra", detalle: docs.map(d => d.razon + " F" + d.folio).join(", "), contra: s, contraTxt: docs.length + (docs.length > 1 ? " facturas" : " factura"), lines: libroLines(c, docs, amt - s, o.glosa)}; }
-    if (o.modo === "rendicion") { const r = REND.get(String(o.id));
-      return {...base, status: "ok", via: "Manual", fuente: "Rendición", detalle: "ID " + o.id + " " + (r ? r.persona + " · " + r.desc : ""), contra: rendCLP(r), contraTxt: "Rendición " + o.id, lines: [{cuenta: r.cuenta, cc: r.cc, glosa: ("Rend " + o.id + " " + r.desc).slice(0, 60), monto: amt}]}; }
+    if (o.modo === "rendicion") { const r = o.idx != null && D.rendiciones[o.idx] && String(D.rendiciones[o.idx].id) === String(o.id) ? D.rendiciones[o.idx] : REND.get(String(o.id));
+      return {...base, status: "ok", via: "Manual", fuente: "Rendición", rend: r, detalle: "ID " + o.id + " " + (r ? r.persona + " · " + r.desc : ""), contra: rendCLP(r), contraTxt: "Rendición " + o.id, lines: [{cuenta: r.cuenta, cc: r.cc, glosa: ("Rend " + o.id + " " + r.desc).slice(0, 60), monto: amt}]}; }
     if (o.modo === "movilidad") { const ms = o.idx.map(i => D.movilidad[i]); return {...base, status: "ok", via: "Manual", fuente: ms[0].fuente === "UBER" ? "Uber" : "Cabify", contra: movCLP(ms), contraTxt: ms.length + (ms.length > 1 ? " viajes" : " viaje"), lines: movLines(c, ms, amt)}; }
   }
   if (c.src === "cartola") {
     const k = c.cart;
+    // cargo de cartola con rendición (por ID en la cartola o por mismo monto y fecha): queda conciliado con ella
+    const rid0 = /^\d{3,6}$/.test(String(k.id_rend ?? "")) && REND.has(String(k.id_rend)) ? String(k.id_rend) : null, rr0 = rid0 ? REND.get(rid0) : RENDAUTO.get(c.id);
+    if (rr0 && (isCuenta(k.cuenta) || isCuenta(rr0.cuenta))) { const own = isCuenta(k.cuenta);
+      return {...base, status: "ok", via: "Rendición " + rr0.id + (rid0 ? "" : " (mismo monto y fecha)"), fuente: "Rendición", rend: rr0, detalle: rr0.persona + " · " + rr0.desc, contra: rendCLP(rr0), contraTxt: "Rendición " + rr0.id,
+        lines: [{cuenta: own ? String(k.cuenta).trim() : rr0.cuenta, cc: own ? k.cc || "" : rr0.cc, glosa: String(own ? k.glosa || c.desc : "Rend " + rr0.id + " " + rr0.desc).slice(0, 60), monto: amt}]}; }
     if (!isCuenta(k.cuenta) && c.kind !== "compra") return {...base, status: "ok", via: "Regla bancaria", fuente: "Cargo bancario", lines: [{cuenta: S.cfg.ctaBanco, cc: S.cfg.ccBanco, glosa: c.desc.slice(0, 60), monto: amt}]};
     if (isCuenta(k.cuenta)) return {...base, status: "ok", via: "Clasificación en la cartola", fuente: "Clasificado", lines: [{cuenta: String(k.cuenta).trim(), cc: k.cc || "", glosa: String(k.glosa || c.desc).slice(0, 60), monto: amt}]};
     const rid = /^\d{3,6}$/.test(String(k.id_rend ?? "")) ? String(k.id_rend) : null, rr = rid && REND.get(rid);
-    if (rr && isCuenta(rr.cuenta)) return {...base, status: "ok", via: "Rendición " + rid, fuente: "Rendición", detalle: rr.persona + " · " + rr.desc, contra: rendCLP(rr), contraTxt: "Rendición " + rid,
+    if (rr && isCuenta(rr.cuenta)) return {...base, status: "ok", via: "Rendición " + rid, fuente: "Rendición", rend: rr, detalle: rr.persona + " · " + rr.desc, contra: rendCLP(rr), contraTxt: "Rendición " + rid,
       lines: [{cuenta: rr.cuenta, cc: rr.cc, glosa: ("Rend " + rid + " " + rr.desc).slice(0, 60), monto: amt}]};
     const rule0 = S.rules[merchantKey(c.desc)];
     if (rule0) return {...base, status: "ok", via: "Regla: " + merchantKey(c.desc), fuente: "Clasificado", lines: [{cuenta: rule0.cuenta, cc: rule0.cc, glosa: (rule0.glosa || c.desc).slice(0, 60), monto: amt}]};
@@ -472,7 +482,7 @@ function resolve(c) {
     }
     if (k === "RENDICION") {
       const id = rendIdOf(r), rr = id && REND.get(id);
-      if (rr) return {...base, status: "ok", via: "Rendición " + id, fuente: "Rendición", detalle: rr.persona + " · " + rr.desc + " (" + rr.archivo + ")", contra: rendCLP(rr), contraTxt: "Rendición " + id,
+      if (rr) return {...base, status: "ok", via: "Rendición " + id, fuente: "Rendición", rend: rr, detalle: rr.persona + " · " + rr.desc + " (" + rr.archivo + ")", contra: rendCLP(rr), contraTxt: "Rendición " + id,
         lines: [{cuenta: rr.cuenta, cc: rr.cc, glosa: ("Rend " + id + " " + rr.desc).slice(0, 60), monto: amt}]};
       return {...base, status: "pend", via: "Clasificación TC", fuente: "Rendición", nota: id ? "No encontré la rendición ID " + id : "Rendición pendiente (sin ID)", lines: []};
     }
@@ -488,7 +498,7 @@ function resolve(c) {
     if (m) return {...base, status: "ok", via: m.porMonto ? "Libro de compra (mismo monto y fecha)" : m.propina ? "Libro de compra + propina" : "Libro de compra", fuente: "Libro de compra",
       detalle: m.docs.map(d => d.razon + " F" + d.folio).join(", "), contra: m.docs.reduce((a, d) => a + d.total, 0), contraTxt: m.docs.length + (m.docs.length > 1 ? " facturas" : " factura"), lines: libroLines(c, m.docs, m.propina, c.desc)};
     const rr = RENDAUTO.get(c.id);
-    if (rr) return {...base, status: "ok", via: "Rendición " + rr.id + " (mismo monto y fecha)", fuente: "Rendición", detalle: rr.persona + " · " + rr.desc, contra: rendCLP(rr), contraTxt: "Rendición " + rr.id,
+    if (rr) return {...base, status: "ok", via: "Rendición " + rr.id + " (mismo monto y fecha)", fuente: "Rendición", rend: rr, detalle: rr.persona + " · " + rr.desc, contra: rendCLP(rr), contraTxt: "Rendición " + rr.id,
       lines: [{cuenta: rr.cuenta, cc: rr.cc, glosa: ("Rend " + rr.id + " " + rr.desc).slice(0, 60), monto: amt}]};
   }
   if (c.monto < 0) {
@@ -642,16 +652,17 @@ const subId = k => "c-sub-" + k.replace(/[^a-z0-9]/gi, "_");
 function grupoCargo(c, r) { if (cardById[c.card].virtual) return "cart:" + c.card; return r.fuente === "Libro de compra" ? "libro" : r.fuente === "Rendición" ? "rend" : "tc"; }
 let VIEW = "resumen", TAB = "all", FILT = {card: "", fuente: "", q: ""}, SEL = new Set(), OPEN = null, OPENP = null;
 // Libro de compra: ver las facturas (por defecto) o los cargos vinculados; OPENF = factura abierta en el panel
-let LV = "facturas", FT = "all", FQ = "", OPENF = null;
+let LV = {libro: "docs", rend: "docs"}, FT = "all", FQ = "", OPENF = null, SELD = new Set();
 
 function counts() {
   const pg = g => CHARGES.filter(c => { const r = RES.get(c.id); return r.status === "pend" && grupoCargo(c, r) === g; }).length;
-  const pend = pg("libro") + pg("rend");
+  const pd = k => DOCK[k] ? docsPend(k) + pg(k) : pg(k);
+  const pend = pd("libro") + pd("rend");
   const pm = pagosModel(), ppTC = pm.rows.filter(r => r.status === "pend").length + pm.ecSolo.length;
   const pp = ppTC + subsDe("pagos").reduce((a, k) => a + pg(k), 0);
   const cm = concilModel().filter(x => Math.abs(x.dif) >= 1).length;
   const set = (id, n) => { const e = $(id); e.textContent = n; e.classList.toggle("zero", !n); };
-  set("#c-cargos", pend); for (const k of Object.keys(SUBS)) set("#" + subId(k), pg(k) + (k === "tc" ? ppTC : 0)); set("#c-carga", cargaFaltan()); set("#c-pagos", pp); set("#c-concil", cm);
+  set("#c-cargos", pend); for (const k of Object.keys(SUBS)) set("#" + subId(k), pd(k) + (k === "tc" ? ppTC : 0)); set("#c-carga", cargaFaltan()); set("#c-pagos", pp); set("#c-concil", cm);
 }
 function render() {
   if (SUBS[SUB] && SUBS[SUB].v !== VIEW && (VIEW === "cargos" || VIEW === "pagos")) SUB = subsDe(VIEW)[0];
@@ -659,7 +670,7 @@ function render() {
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.v === VIEW && (a.dataset.sub === undefined || !a.dataset.sub || a.dataset.sub === SUB)));
   $("#main").innerHTML = ({resumen: vResumen, carga: vCarga, cargos: vCargos, pagos: vPagos, concil: vConcil, export: vExport, config: vConfig, catalogos: vCatalogos})[VIEW]();
   bind();
-  if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else if (OPENF !== null) openFactura(OPENF); else closeDrawer();
+  if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else if (OPENF !== null) openDoc(OPENF); else closeDrawer();
 }
 function cardLabel(k) { if (k.virtual) return "Cartola · " + k.titular; return k.titular + " · " + (k.banco === "BCHILE" ? "BChile" : "Scotia") + " " + (k.tipo === "NACIONAL" ? "Nac" : "Int") + " ·" + k.last4; }
 
@@ -713,13 +724,13 @@ function chargeRows() {
   });
 }
 function vCargos() {
-  if (SUB === "libro" && VIEW === "cargos" && LV === "facturas") return vFacturas();
+  if (DOCK[SUB] && VIEW === "cargos" && LV[SUB] === "docs") return vDocs(SUB);
   const all = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === SUB).map(c => RES.get(c.id));
   const n = s => all.filter(s).length;
   const fuentes = [...new Set(all.map(r => r.fuente))].sort();
   const rows = chargeRows();
   const esCart = SUB.startsWith("cart:");
-  let h = (VIEW === "cargos" ? cabecera() : "") + (SUB === "libro" && VIEW === "cargos" ? libroSwitch() : "") + `
+  let h = (VIEW === "cargos" ? cabecera() : "") + (DOCK[SUB] && VIEW === "cargos" ? docSwitch(SUB) : "") + `
   ${cargaFaltan() ? `<div class="note">Faltan ${cargaFaltan()} fuentes en la carga de datos, así que algunos cargos pueden quedar sin respaldo. <button class="lnk" data-go="carga">Ver qué falta</button></div>` : ""}
   <div class="tabs">
    <button data-tab="all" class="${TAB === "all" ? "on" : ""}">Todos (${all.length})</button>
@@ -753,7 +764,7 @@ function vCargos() {
 // origen de datos + submenús de la vista + título
 function cabecera() {
   const tcPend = () => { const pm = pagosModel(); return pm.rows.filter(r => r.status === "pend").length + pm.ecSolo.length; };
-  return `${vOrigen()}<div class="subnav">${subsDe(VIEW).map(k => { const np = CHARGES.filter(c => { const r = RES.get(c.id); return grupoCargo(c, r) === k && r.status === "pend"; }).length + (k === "tc" ? tcPend() : 0);
+  return `${vOrigen()}<div class="subnav">${subsDe(VIEW).map(k => { const np = CHARGES.filter(c => { const r = RES.get(c.id); return grupoCargo(c, r) === k && r.status === "pend"; }).length + (k === "tc" ? tcPend() : 0) + (DOCK[k] ? docsPend(k) : 0);
     return `<button data-sub="${k}" class="${SUB === k ? "on" : ""}">${esc(SUBS[k].t)}${np ? ` <span class="nb">${np}</span>` : ""}</button>`; }).join("")}</div>
   <h2>${VIEW === "cargos" ? "Cargos" : "Pagos"} · ${esc(SUBS[SUB].t)}</h2><p class="sub">${SUBS[SUB].d}</p>`;
 }
@@ -1051,7 +1062,7 @@ function openDrawer(id) {
   const l0 = r.lines[0] || {};
   const dt0 = r.fuente === "Rendición" ? "rend" : /Cabify|Uber/.test(r.fuente) ? "mov" : "libro";
   const libroC = D.libro_compra.map((d, i) => ({...d, i})).sort((a, b) => Math.abs(a.total - r.amt) - Math.abs(b.total - r.amt)).slice(0, 10);
-  const rendC = D.rendiciones.filter(x => x.monto).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
+  const rendC = D.rendiciones.map((x, i) => ({...x, i})).filter(x => x.monto).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
   const movC = D.movilidad.map((m, i) => ({...m, i})).sort((a, b) => Math.abs(a.monto - r.amt) - Math.abs(b.monto - r.amt)).slice(0, 8);
   let h = `<button class="right" id="dClose">Cerrar</button><h3>Detalle cargo ${estadoTag(r)}</h3>
   <div class="resumen"><div><div class="de">${esc(c.desc)}</div><div class="meta">Tarjeta: ${esc(cardLabel(k))}</div><div class="meta">Fecha: ${fdate(c.fecha)} · ref ${esc(c.ref || "—")}</div>
@@ -1073,7 +1084,7 @@ function openDrawer(id) {
    <div class="tabs" style="margin-top:6px"><button data-dt="libro" class="${dt0 === "libro" ? "on" : ""}">Libro de compra</button><button data-dt="rend" class="${dt0 === "rend" ? "on" : ""}">Rendiciones</button><button data-dt="mov" class="${dt0 === "mov" ? "on" : ""}">Cabify / Uber</button></div>
    <div data-dpane="libro" ${dt0 === "libro" ? "" : "hidden"}><table class="small">${libroC.map(d => `<tr><td><input type="checkbox" data-lib="${d.i}"></td><td>${esc(d.razon)}<div class="muted">F${esc(d.folio)} · ${fdate(d.fecha)} · ${esc(d.cuenta || "")} ${esc(d.cc || "")}${d.mes_anterior ? " · mes anterior" : ""}</div></td><td class="n">${clp(d.total)}</td><td class="dt">${difTag(r.amt, d.total)}</td></tr>`).join("")}</table>
     <div id="libSum"></div><button id="dLinkLib">Vincular facturas marcadas</button></div>
-   <div data-dpane="rend" ${dt0 === "rend" ? "" : "hidden"}><table class="small">${rendC.map(x => `<tr><td><input type="radio" name="rnd" value="${x.id}"></td><td>ID ${x.id} · ${esc(x.persona)}<div class="muted">${esc(x.desc)} · ${fdate(x.fecha)} · ${esc(x.medio || "")}</div></td><td class="n">${clp(x.monto)} ${x.divisa && x.divisa !== "CLP" ? esc(x.divisa) : ""}</td><td class="dt">${difTag(r.amt, rendCLP(x))}</td></tr>`).join("")}</table><div id="rendSum"></div><button id="dLinkRend">Vincular rendición</button></div>
+   <div data-dpane="rend" ${dt0 === "rend" ? "" : "hidden"}><table class="small">${rendC.map(x => `<tr><td><input type="radio" name="rnd" value="${x.i}"></td><td>ID ${x.id} · ${esc(x.persona)}<div class="muted">${esc(x.desc)} · ${fdate(x.fecha)} · ${esc(x.medio || "")}</div></td><td class="n">${clp(x.monto)} ${x.divisa && x.divisa !== "CLP" ? esc(x.divisa) : ""}</td><td class="dt">${difTag(r.amt, rendCLP(x))}</td></tr>`).join("")}</table><div id="rendSum"></div><button id="dLinkRend">Vincular rendición</button></div>
    <div data-dpane="mov" ${dt0 === "mov" ? "" : "hidden"}><table class="small">${movC.map(m => `<tr><td><input type="checkbox" data-mov="${m.i}"></td><td>${esc(m.fuente)} · ${esc(m.persona)}<div class="muted">${esc(m.code)} · CC ${esc(m.cc || "—")}</div></td><td class="n">${money(m.monto, m.moneda === "CLP" ? "CLP" : "USD")} ${m.moneda !== "CLP" ? esc(m.moneda) : ""}</td><td class="dt">${difTag(r.amt, movCLP([m]))}</td></tr>`).join("")}</table><div id="movSum"></div><button id="dLinkMov">Vincular viajes marcados</button></div>
   </div>`;
   const dr = $("#drawer"); dr.innerHTML = h; dr.classList.add("open"); $("#veil").classList.add("on");
@@ -1088,7 +1099,7 @@ function openDrawer(id) {
       + (k.tipo === "sobre" ? '<div class="small muted" style="margin:-4px 0 10px">El sobrecargo se registra como propina en la cuenta de la factura.</div>'
        : k.tipo === "parcial" ? '<div class="small muted" style="margin:-4px 0 10px">A proveedores se rebaja solo el monto del cargo; el saldo de las facturas queda por pagar.</div>' : ""); };
   const rendSum = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return $("#rendSum").innerHTML = vacio("Elige una rendición para comparar montos con el cargo.");
-    const x = D.rendiciones.find(y => String(y.id) === e.value), k = calce(r.amt, rendCLP(x));
+    const x = D.rendiciones[+e.value], k = calce(r.amt, rendCLP(x));
     $("#rendSum").innerHTML = k ? calceHtml(k, "Monto del cargo", "Rendición", "ID " + x.id) : vacio("La rendición está en otra moneda: no se puede comparar en pesos."); };
   const movSum = () => { const ms = [...dr.querySelectorAll("[data-mov]:checked")].map(e => D.movilidad[+e.dataset.mov]);
     if (!ms.length) return $("#movSum").innerHTML = vacio("Marca uno o más viajes para comparar montos con el cargo.");
@@ -1113,7 +1124,7 @@ function openDrawer(id) {
   };
   if ($("#dReset")) $("#dReset").onclick = () => { delete S.over[id]; save(); listo("Cargo vuelto a automático"); };
   $("#dLinkLib").onclick = () => { const docs = [...dr.querySelectorAll("[data-lib]:checked")].map(e => +e.dataset.lib); if (!docs.length) return; S.over[id] = {modo: "libro", docs, glosa: c.desc}; save(); listo(docs.length > 1 ? "Facturas vinculadas al cargo" : "Factura vinculada al cargo"); };
-  $("#dLinkRend").onclick = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return; S.over[id] = {modo: "rendicion", id: e.value}; save(); listo("Rendición vinculada al cargo"); };
+  $("#dLinkRend").onclick = () => { const e = dr.querySelector("[name=rnd]:checked"); if (!e) return; S.over[id] = {modo: "rendicion", id: String(D.rendiciones[+e.value].id), idx: +e.value}; save(); listo("Rendición vinculada al cargo"); };
   $("#dLinkMov").onclick = () => { const idx = [...dr.querySelectorAll("[data-mov]:checked")].map(e => +e.dataset.mov); if (!idx.length) return; S.over[id] = {modo: "movilidad", idx}; save(); listo(idx.length > 1 ? "Viajes vinculados al cargo" : "Viaje vinculado al cargo"); };
 }
 // tras conciliar: actualiza la lista, muestra un aviso 2 segundos y cierra el panel lateral
@@ -1124,69 +1135,93 @@ function listo(msg) {
   clearTimeout(LISTO);
   LISTO = setTimeout(() => { t.classList.remove("on"); OPEN = OPENP = OPENF = null; closeDrawer(); }, 2000);
 }
-/* ---------- Libro de compra: las facturas, con el cargo de tarjeta al que están vinculadas ---------- */
-function docLinks() {
-  const m = new Map();
+/* ---------- Documentos (facturas del libro y rendiciones) con el cargo al que están vinculados ----------
+   Un documento está conciliado si tiene cargo vinculado o si se marcó "sin tarjeta" (S.sinTC, p. ej. factura pagada por transferencia).
+   Las rendiciones con reembolso no se pagan con tarjeta: cuentan como sin tarjeta. Los del mes anterior no suman al pendiente. */
+const DOCK = {
+  libro: {t: "Facturas del libro", u: "factura", us: "facturas", lista: () => D.libro_compra,
+    key: (d, i) => "L:" + (d.rut || "") + ":" + (d.tipo_doc || "") + ":" + (d.folio || i), titulo: d => d.razon,
+    sub: d => `RUT ${d.rut || "—"} · ${d.tipo_doc || "Doc"} ${d.folio}`, busca: d => [d.razon, d.rut, d.folio, d.total], monto: d => d.total, reembolso: () => false},
+  rend: {t: "Rendiciones", u: "rendición", us: "rendiciones", lista: () => D.rendiciones,
+    key: d => "R:" + d.id + ":" + (d.fecha || "") + ":" + d.monto, titulo: d => d.persona + " · ID " + d.id,
+    sub: d => `${d.desc || ""}${d.medio ? " · " + d.medio : ""}${d.divisa && d.divisa !== "CLP" ? " · " + d.divisa : ""}`, busca: d => [d.id, d.persona, d.desc, d.monto, d.medio], monto: d => rendCLP(d) || d.monto,
+    reembolso: d => /REEMBOLSO/i.test(d.medio || "")}
+};
+function docLinks(k) {
+  const m = new Map(), L = DOCK[k].lista();
   for (const c of CHARGES) {
-    const o = S.over[c.id];
-    const idx = o && o.modo === "libro" ? o.docs : !o && LIBRO.has(c.id) && RES.get(c.id).fuente === "Libro de compra" ? LIBRO.get(c.id).docs.map(d => d.i) : [];
+    const o = S.over[c.id], r = RES.get(c.id);
+    let idx = [];
+    if (k === "libro") idx = o && o.modo === "libro" ? o.docs : !o && LIBRO.has(c.id) && r.fuente === "Libro de compra" ? LIBRO.get(c.id).docs.map(d => d.i) : [];
+    else if (r.fuente === "Rendición" && r.status === "ok" && r.rend) { const i = L.indexOf(r.rend); if (i >= 0) idx = [i]; }
     for (const i of idx) m.set(i, {c, manual: !!o});
   }
   return m;
 }
-function libroSwitch() {
-  const n = D.libro_compra.length, nc = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === "libro").length;
-  return `<div class="tabs" style="margin-bottom:10px"><button data-lv="facturas" class="${LV === "facturas" ? "on" : ""}">Facturas del libro (${n})</button><button data-lv="cargos" class="${LV === "cargos" ? "on" : ""}">Cargos vinculados (${nc})</button></div>`;
+function docEstado(k, d, i, L) { return L.has(i) ? "con" : S.sinTC[DOCK[k].key(d, i)] || DOCK[k].reembolso(d) ? "notc" : "sin"; }
+function docsPend(k) { const L = docLinks(k); return DOCK[k].lista().filter((d, i) => !d.mes_anterior && docEstado(k, d, i, L) === "sin").length; }
+function docSwitch(k) {
+  const n = docsPend(k), nc = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === k).length;
+  return `<div class="tabs" style="margin-bottom:10px"><button data-lv="docs" class="${LV[k] === "docs" ? "on" : ""}">${DOCK[k].t}${n ? ` <span class="nb">${n}</span>` : ""}</button><button data-lv="cargos" class="${LV[k] === "cargos" ? "on" : ""}">Cargos vinculados (${nc})</button></div>`;
 }
-function vFacturas() {
-  const L = docLinks(), docs = D.libro_compra.map((d, i) => ({...d, i}));
-  const nv = docs.filter(d => L.has(d.i)).length;
-  const rows = docs.filter(d => (FT === "sin" ? !L.has(d.i) : FT === "con" ? L.has(d.i) : true) &&
-    (!FQ || norm([d.razon, d.rut, d.folio, d.total].join(" ")).includes(norm(FQ)))).sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")));
-  let h = cabecera() + libroSwitch() + `<p class="sub">Facturas importadas en Archivos del mes. Haz clic en una para asociarla con el cargo de la tarjeta con que se pagó.
-    Las facturas pagadas por transferencia no tienen cargo de tarjeta y pueden quedar sin vincular.</p>
-  ${D.libro_compra.length ? "" : `<div class="note">Aún no se importa el libro de compra de ${esc(D.periodo_label)}. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>`}
-  ${D.libro_compra.length && !CHARGES.some(c => !cardById[c.card].virtual) ? `<div class="note">Para asociar facturas hay que importar los estados de cuenta de las tarjetas. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>` : ""}
-  <div class="tabs"><button data-ft="all" class="${FT === "all" ? "on" : ""}">Todas (${docs.length})</button><button data-ft="sin" class="${FT === "sin" ? "on" : ""}">Sin cargo (${docs.length - nv})</button><button data-ft="con" class="${FT === "con" ? "on" : ""}">Vinculadas (${nv})</button></div>
-  <div class="toolbar"><input id="fQF" placeholder="Buscar proveedor, RUT, folio o monto" value="${esc(FQ)}" style="width:280px"><span class="muted small">${rows.length} facturas · ${clp(rows.reduce((a, d) => a + d.total, 0))}</span></div>
-  <div class="card" style="padding:0;max-height:calc(100vh - 290px);overflow:auto"><table>
-  <tr><th>Fecha</th><th>Proveedor</th><th>Folio</th><th class="n">Total</th><th>Cargo de tarjeta</th><th>Estado</th></tr>`;
-  for (const d of rows) {
-    const l = L.get(d.i);
-    h += `<tr class="click" data-openf="${d.i}"><td class="d">${fdate(d.fecha)}</td><td>${esc(d.razon)}<div class="small muted">${esc(d.rut || "")}${d.mes_anterior ? " · mes anterior" : ""}</div></td>
-      <td class="small">${esc(d.tipo_doc || "")} ${esc(d.folio)}</td><td class="n">${clp(d.total)}</td>
-      <td class="small">${l ? `${esc(l.c.desc)}<div class="muted">${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)}</div>` : '<span class="muted">—</span>'}</td>
-      <td>${l ? `<span class="tag t-ok">Vinculada</span><div class="small muted">${l.manual ? "manual" : "automática"}</div>` : '<span class="tag t-mute">Sin cargo</span>'}</td></tr>`;
+const TAGDOC = {con: '<span class="tag t-ok">Conciliada</span>', notc: '<span class="tag t-ok">Sin tarjeta</span>', sin: '<span class="tag t-pend">Pendiente</span>'};
+function vDocs(k) {
+  const K = DOCK[k], L = docLinks(k), docs = K.lista().map((d, i) => ({d, i, e: docEstado(k, d, i, L)}));
+  const n = e => docs.filter(x => x.e === e).length;
+  const rows = docs.filter(x => (FT === "all" || x.e === FT) && (!FQ || norm(K.busca(x.d).join(" ")).includes(norm(FQ))))
+    .sort((a, b) => (a.e === "sin" ? 0 : 1) - (b.e === "sin" ? 0 : 1) || String(b.d.fecha || "").localeCompare(String(a.d.fecha || "")));
+  let h = cabecera() + docSwitch(k) + `<p class="sub">${k === "libro" ? "Facturas importadas en Archivos del mes." : "Rendiciones importadas en Archivos del mes; las con reembolso no se pagan con tarjeta y quedan como Sin tarjeta."}
+    Haz clic en una para asociarla con el cargo con que se pagó. Si no se pagó con tarjeta (por ejemplo, transferencia), márcala como <b>Sin tarjeta</b> para que deje de contar como pendiente.
+    El número del menú son las ${K.us} pendientes del mes; las del mes anterior se muestran pero no suman.</p>
+  ${K.lista().length ? "" : `<div class="note">Aún no se importan ${K.us} de ${esc(D.periodo_label)}. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>`}
+  ${K.lista().length && !CHARGES.length ? `<div class="note">Para asociarlas hay que importar los estados de cuenta y las cartolas. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>` : ""}
+  <div class="tabs"><button data-ft="all" class="${FT === "all" ? "on" : ""}">Todas (${docs.length})</button><button data-ft="sin" class="${FT === "sin" ? "on" : ""}">Pendientes (${n("sin")})</button><button data-ft="con" class="${FT === "con" ? "on" : ""}">Con cargo (${n("con")})</button><button data-ft="notc" class="${FT === "notc" ? "on" : ""}">Sin tarjeta (${n("notc")})</button></div>
+  <div class="toolbar"><input id="fQF" placeholder="Buscar" value="${esc(FQ)}" style="width:260px"><span class="muted small">${rows.length} ${K.us} · ${clp(rows.reduce((a, x) => a + (K.monto(x.d) || 0), 0))}</span>
+    <button id="dSelNoTC" ${SELD.size ? "" : "hidden"}>Marcar ${SELD.size} como Sin tarjeta</button></div>
+  <div class="card" style="padding:0;max-height:calc(100vh - 300px);overflow:auto"><table>
+  <tr><th style="width:28px"></th><th>Fecha</th><th>${k === "libro" ? "Proveedor" : "Rendición"}</th><th>${k === "libro" ? "Folio" : "Detalle"}</th><th class="n">Monto</th><th>Cargo de tarjeta o cartola</th><th>Estado</th></tr>`;
+  for (const {d, i, e} of rows) {
+    const l = L.get(i), ky = k + ":" + i;
+    h += `<tr class="click ${SELD.has(ky) ? "sel" : ""}" data-openf="${ky}"><td onclick="event.stopPropagation()">${e === "sin" ? `<input type="checkbox" data-seld="${ky}" ${SELD.has(ky) ? "checked" : ""}>` : ""}</td>
+      <td class="d">${fdate(d.fecha)}</td><td>${esc(K.titulo(d))}<div class="small muted">${k === "libro" ? esc(d.rut || "") : ""}${d.mes_anterior ? " · mes anterior" : ""}</div></td>
+      <td class="small">${k === "libro" ? esc((d.tipo_doc || "") + " " + d.folio) : esc(K.sub(d))}</td><td class="n">${clp(K.monto(d))}</td>
+      <td class="small">${l ? `${esc(l.c.desc)}<div class="muted">${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)}</div>` : e === "notc" ? `<span class="muted">${DOCK[k].reembolso(d) && !S.sinTC[K.key(d, i)] ? "Reembolso" : "Pagada sin tarjeta"}</span>` : '<span class="muted">—</span>'}</td>
+      <td>${TAGDOC[e]}${l ? `<div class="small muted">${l.manual ? "manual" : "automática"}</div>` : ""}</td></tr>`;
   }
   return h + `</table></div>`;
 }
-function openFactura(i) {
-  OPENF = i;
-  const d = D.libro_compra[i]; if (!d) { OPENF = null; return closeDrawer(); }
-  const l = docLinks().get(i);
-  // cargos posibles: compras de tarjeta, por cercanía al monto y luego a la fecha
+function openDoc(ky) {
+  OPENF = ky;
+  const [k, si] = String(ky).split(":"), i = +si, K = DOCK[k], d = K && K.lista()[i]; if (!d) { OPENF = null; return closeDrawer(); }
+  const L = docLinks(k), l = L.get(i), e = docEstado(k, d, i, L), key = K.key(d, i), monto = K.monto(d) || 0;
   const cands = CHARGES.filter(c => c.monto > 0 && (!l || c.id !== l.c.id)).map(c => ({c, r: RES.get(c.id)}))
-    .sort((a, b) => Math.abs(a.r.amt - d.total) - Math.abs(b.r.amt - d.total) || (d.fecha ? daysBetween(a.c.fecha, d.fecha) - daysBetween(b.c.fecha, d.fecha) : 0)).slice(0, 12);
-  let h = `<button class="right" id="dClose">Cerrar</button><h3>Factura ${l ? '<span class="tag t-ok">Vinculada</span>' : '<span class="tag t-mute">Sin cargo</span>'}</h3>
-  <div class="resumen"><div><div class="de">${esc(d.razon)}</div><div class="meta">RUT ${esc(d.rut || "—")} · ${esc(d.tipo_doc || "Doc")} ${esc(d.folio)}</div><div class="meta">Fecha: ${fdate(d.fecha)}${d.mes_anterior ? " · mes anterior" : ""}</div></div>
-   <div class="amt">${clp(d.total)}</div></div>
-  ${l ? `<div class="sec"><b>Cargo vinculado</b><div class="small" style="margin:6px 0">${esc(l.c.desc)} · ${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)} ${difTag(RES.get(l.c.id).amt, d.total)}</div>
-    <button id="fOpenC">Abrir el cargo</button> ${l.manual ? '<button id="fUnlink">Desvincular</button>' : '<span class="small muted">Vinculada automáticamente; para cambiarla, abre el cargo y vincula otra factura o clasifícalo.</span>'}</div>` : ""}
-  <div class="sec"><b>${l ? "Cambiar a otro cargo" : "Asociar con un cargo de tarjeta"}</b> <span class="small muted">ordenados por cercanía al monto ${clp(d.total)}</span>
-   ${cands.length ? `<table class="small">${cands.map(({c, r}) => `<tr><td><input type="radio" name="fcar" value="${esc(c.id)}"></td><td>${esc(c.desc)}<div class="muted">${fdate(c.fecha)} · ${esc(cardLabel(cardById[c.card]))} · ${esc(r.fuente)}</div></td><td class="n">${clp(r.amt)}</td><td class="dt">${difTag(r.amt, d.total)}</td></tr>`).join("")}</table>
+    .sort((a, b) => Math.abs(a.r.amt - monto) - Math.abs(b.r.amt - monto) || (d.fecha ? daysBetween(a.c.fecha, d.fecha) - daysBetween(b.c.fecha, d.fecha) : 0)).slice(0, 12);
+  let h = `<button class="right" id="dClose">Cerrar</button><h3>${k === "libro" ? "Factura" : "Rendición"} ${TAGDOC[e]}</h3>
+  <div class="resumen"><div><div class="de">${esc(K.titulo(d))}</div><div class="meta">${esc(K.sub(d))}</div><div class="meta">Fecha: ${fdate(d.fecha)}${d.mes_anterior ? " · mes anterior" : ""}</div></div>
+   <div class="amt">${clp(monto)}</div></div>
+  ${l ? `<div class="sec"><b>Cargo vinculado</b><div class="small" style="margin:6px 0">${esc(l.c.desc)} · ${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)} ${difTag(RES.get(l.c.id).amt, monto)}</div>
+    <button id="fOpenC">Abrir el cargo</button> ${l.manual ? '<button id="fUnlink">Desvincular</button>' : '<span class="small muted">Vinculada automáticamente; para cambiarla, abre el cargo.</span>'}</div>` : ""}
+  ${!l ? `<div class="sec"><b>¿No se pagó con tarjeta?</b><div class="small muted" style="margin:4px 0 6px">Por ejemplo, una factura pagada por transferencia o una rendición reembolsada. Queda conciliada sin cargo.</div>
+    ${S.sinTC[key] ? '<button id="fSiTC">Quitar marca Sin tarjeta</button>' : K.reembolso(d) ? '<span class="small">Es un reembolso: ya cuenta como Sin tarjeta.</span>' : '<button id="fNoTC">Marcar como Sin tarjeta</button>'}</div>` : ""}
+  <div class="sec"><b>${l ? "Cambiar a otro cargo" : "Asociar con un cargo"}</b> <span class="small muted">ordenados por cercanía al monto ${clp(monto)}</span>
+   ${cands.length ? `<table class="small">${cands.map(({c, r}) => `<tr><td><input type="radio" name="fcar" value="${esc(c.id)}"></td><td>${esc(c.desc)}<div class="muted">${fdate(c.fecha)} · ${esc(cardLabel(cardById[c.card]))} · ${esc(r.fuente)}</div></td><td class="n">${clp(r.amt)}</td><td class="dt">${difTag(r.amt, monto)}</td></tr>`).join("")}</table>
    <button class="pri" id="fLink" style="margin-top:8px">Vincular con el cargo marcado</button>
-   <div class="small muted" style="margin-top:6px">Si el cargo ya tenía facturas vinculadas a mano, esta se agrega a ellas.</div>` : '<p class="small muted">No hay cargos de tarjeta este mes. Importa los estados de cuenta en Archivos del mes.</p>'}</div>`;
+   ${k === "libro" ? '<div class="small muted" style="margin-top:6px">Si el cargo ya tenía facturas vinculadas a mano, esta se agrega a ellas.</div>' : ""}` : '<p class="small muted">No hay cargos este mes. Importa los estados de cuenta y las cartolas en Archivos del mes.</p>'}</div>`;
   const dr = $("#drawer"); dr.innerHTML = h; dr.classList.add("open"); $("#veil").classList.add("on");
+  dr.querySelectorAll("tr").forEach(tr => { const r = tr.querySelector("input[type=radio]"); if (r) tr.onclick = ev => { if (ev.target !== r) r.checked = true; }; });
   $("#dClose").onclick = () => { OPENF = null; closeDrawer(); };
-  const quitar = () => { if (!l || !l.manual) return; const o = S.over[l.c.id]; o.docs = o.docs.filter(x => x !== i); if (!o.docs.length) delete S.over[l.c.id]; };
+  const quitar = () => { if (!l || !l.manual) return; const o = S.over[l.c.id];
+    if (o.modo === "libro") { o.docs = o.docs.filter(x => x !== i); if (!o.docs.length) delete S.over[l.c.id]; } else delete S.over[l.c.id]; };
   if ($("#fOpenC")) $("#fOpenC").onclick = () => { OPENF = null; OPEN = l.c.id; openDrawer(OPEN); };
-  if ($("#fUnlink")) $("#fUnlink").onclick = () => { quitar(); save(); listo("Factura desvinculada"); };
+  if ($("#fUnlink")) $("#fUnlink").onclick = () => { quitar(); save(); listo((k === "libro" ? "Factura desvinculada" : "Rendición desvinculada")); };
+  if ($("#fNoTC")) $("#fNoTC").onclick = () => { S.sinTC[key] = true; save(); listo((k === "libro" ? "Factura" : "Rendición") + " marcada como Sin tarjeta"); };
+  if ($("#fSiTC")) $("#fSiTC").onclick = () => { delete S.sinTC[key]; save(); listo("Marca Sin tarjeta quitada"); };
   if ($("#fLink")) $("#fLink").onclick = () => {
-    const e = dr.querySelector("[name=fcar]:checked"); if (!e) return;
-    const c = CHARGES.find(x => x.id === e.value), o = S.over[c.id];
-    quitar();
-    S.over[c.id] = o && o.modo === "libro" ? {...o, docs: [...new Set([...o.docs, i])]} : {modo: "libro", docs: [i], glosa: c.desc};
-    save(); listo("Factura vinculada al cargo");
+    const ev = dr.querySelector("[name=fcar]:checked"); if (!ev) return;
+    const c = CHARGES.find(x => x.id === ev.value), o = S.over[c.id];
+    quitar(); delete S.sinTC[key];
+    S.over[c.id] = k === "rend" ? {modo: "rendicion", id: String(d.id), idx: i} : o && o.modo === "libro" ? {...o, docs: [...new Set([...o.docs, i])]} : {modo: "libro", docs: [i], glosa: c.desc};
+    save(); listo(k === "libro" ? "Factura vinculada al cargo" : "Rendición vinculada al cargo");
   };
 }
 function closeDrawer() { $("#drawer").classList.remove("open"); $("#veil").classList.remove("on"); }
@@ -1241,9 +1276,13 @@ function bind() {
   m.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { TAB = b.dataset.tab; SEL.clear(); render(); });
   const parar = () => { clearTimeout(LISTO); $("#toast").classList.remove("on"); };
   m.querySelectorAll("[data-open]").forEach(tr => tr.onclick = () => { parar(); OPENP = OPENF = null; OPEN = tr.dataset.open; openDrawer(OPEN); });
-  m.querySelectorAll("[data-openf]").forEach(tr => tr.onclick = () => { parar(); OPEN = OPENP = null; OPENF = +tr.dataset.openf; openFactura(OPENF); });
-  m.querySelectorAll("[data-lv]").forEach(b => b.onclick = () => { LV = b.dataset.lv; OPEN = OPENF = null; render(); });
-  m.querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { FT = b.dataset.ft; render(); });
+  m.querySelectorAll("[data-openf]").forEach(tr => tr.onclick = () => { parar(); OPEN = OPENP = null; OPENF = tr.dataset.openf; openDoc(OPENF); });
+  m.querySelectorAll("[data-seld]").forEach(cb => cb.onchange = () => { cb.checked ? SELD.add(cb.dataset.seld) : SELD.delete(cb.dataset.seld); render(); });
+  if ($("#dSelNoTC")) $("#dSelNoTC").onclick = () => { const n = SELD.size;
+    for (const ky of SELD) { const [k, i] = ky.split(":"), d = DOCK[k].lista()[+i]; if (d) S.sinTC[DOCK[k].key(d, +i)] = true; }
+    SELD.clear(); save(); listo(n + (n > 1 ? " marcadas" : " marcada") + " como Sin tarjeta"); };
+  m.querySelectorAll("[data-lv]").forEach(b => b.onclick = () => { LV[SUB] = b.dataset.lv; OPEN = OPENF = null; SELD.clear(); render(); });
+  m.querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { FT = b.dataset.ft; SELD.clear(); render(); });
   if ($("#fQF")) $("#fQF").oninput = debounce(e => { FQ = e.target.value; render(); $("#fQF").focus(); const v = $("#fQF").value; $("#fQF").setSelectionRange(v.length, v.length); }, 250);
   m.querySelectorAll("[data-go]").forEach(tr => tr.onclick = () => { VIEW = tr.dataset.go; OPEN = OPENP = null; SEL.clear(); render(); });
   m.querySelectorAll("[data-openp]").forEach(tr => tr.onclick = () => { parar(); OPEN = null; OPENP = tr.dataset.openp; openPago(OPENP); });
