@@ -416,7 +416,12 @@
     if (!T) throw new Error("No encontré columnas Folio y Razón Social (libro de compra del SII)");
     const c = {id: T.col("ID INTERNO"), rut: T.col("RUT PROVEEDOR"), rz: T.col("RAZON SOCIAL"), fo: T.col("FOLIO"), td: T.col("TIPO DOC"), f: T.col("FECHA DOCTO"),
       tot2: T.col("MONTO TOTAL2"), tot: T.col("MONTO TOTAL"), cta: T.col("CUENTA"), cc: T.col("CENTRO COSTO"), ds: T.col("DESCRIPCION")};
-    return T.rows.filter(r => val(r, c.fo)).map(r => ({id_interno: val(r, c.id), rut: val(r, c.rut), razon: val(r, c.rz), folio: val(r, c.fo), tipo_doc: val(r, c.td), fecha: dmy(val(r, c.f)),
+    // el SII a veces exporta nombres con acentos mal codificados ("COMPAÃ‘IA"): se reparan
+    const W = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
+    const fix = v => { if (typeof v !== "string" || !/[ÃÂ]/.test(v)) return v;
+      const by = []; for (const ch of v) { const k = ch.charCodeAt(0), w = W.indexOf(ch); if (w >= 0) by.push(0x80 + w); else if (k < 256) by.push(k); else return v; }
+      try { return new TextDecoder("utf-8", {fatal: true}).decode(new Uint8Array(by)); } catch (e) { return v; } };
+    return T.rows.filter(r => val(r, c.fo)).map(r => ({id_interno: val(r, c.id), rut: val(r, c.rut), razon: fix(val(r, c.rz)), folio: val(r, c.fo), tipo_doc: val(r, c.td), fecha: dmy(val(r, c.f)),
       total: Number(val(r, c.tot2) ?? val(r, c.tot)) || 0, cuenta: val(r, c.cta), cc: val(r, c.cc), desc: val(r, c.ds)}));
   }
 

@@ -637,7 +637,9 @@ for (const b of ["SCOTIA", "SCOTIA_DEB", ...D.cards.filter(k => k.virtual).map(k
 const subsDe = v => Object.keys(SUBS).filter(k => SUBS[k].v === v);
 const subId = k => "c-sub-" + k.replace(/[^a-z0-9]/gi, "_");
 function grupoCargo(c, r) { if (cardById[c.card].virtual) return "cart:" + c.card; return r.fuente === "Libro de compra" ? "libro" : r.fuente === "Rendición" ? "rend" : "tc"; }
-let VIEW = "resumen", TAB = "pend", FILT = {card: "", fuente: "", q: ""}, SEL = new Set(), OPEN = null, OPENP = null;
+let VIEW = "resumen", TAB = "all", FILT = {card: "", fuente: "", q: ""}, SEL = new Set(), OPEN = null, OPENP = null;
+// Libro de compra: ver las facturas (por defecto) o los cargos vinculados; OPENF = factura abierta en el panel
+let LV = "facturas", FT = "all", FQ = "", OPENF = null;
 
 function counts() {
   const pg = g => CHARGES.filter(c => { const r = RES.get(c.id); return r.status === "pend" && grupoCargo(c, r) === g; }).length;
@@ -654,7 +656,7 @@ function render() {
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.v === VIEW && (a.dataset.sub === undefined || !a.dataset.sub || a.dataset.sub === SUB)));
   $("#main").innerHTML = ({resumen: vResumen, carga: vCarga, cargos: vCargos, pagos: vPagos, concil: vConcil, export: vExport, config: vConfig, catalogos: vCatalogos})[VIEW]();
   bind();
-  if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else closeDrawer();
+  if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else if (OPENF !== null) openFactura(OPENF); else closeDrawer();
 }
 function cardLabel(k) { if (k.virtual) return "Cartola · " + k.titular; return k.titular + " · " + (k.banco === "BCHILE" ? "BChile" : "Scotia") + " " + (k.tipo === "NACIONAL" ? "Nac" : "Int") + " ·" + k.last4; }
 
@@ -708,20 +710,19 @@ function chargeRows() {
   });
 }
 function vCargos() {
+  if (SUB === "libro" && VIEW === "cargos" && LV === "facturas") return vFacturas();
   const all = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === SUB).map(c => RES.get(c.id));
   const n = s => all.filter(s).length;
-  // si no hay pendientes, mostrar todos para que la lista no parezca vacía
-  if (TAB === "pend" && all.length && !n(r => r.status === "pend")) TAB = "all";
   const fuentes = [...new Set(all.map(r => r.fuente))].sort();
   const rows = chargeRows();
   const esCart = SUB.startsWith("cart:");
-  let h = (VIEW === "cargos" ? cabecera() : "") + `
+  let h = (VIEW === "cargos" ? cabecera() : "") + (SUB === "libro" && VIEW === "cargos" ? libroSwitch() : "") + `
   ${cargaFaltan() ? `<div class="note">Faltan ${cargaFaltan()} fuentes en la carga de datos, así que algunos cargos pueden quedar sin respaldo. <button class="lnk" data-go="carga">Ver qué falta</button></div>` : ""}
   <div class="tabs">
+   <button data-tab="all" class="${TAB === "all" ? "on" : ""}">Todos (${all.length})</button>
    <button data-tab="pend" class="${TAB === "pend" ? "on" : ""}">Pendientes (${n(r => r.status === "pend")})</button>
    <button data-tab="ok" class="${TAB === "ok" ? "on" : ""}">Resueltos (${n(r => r.status === "ok")})</button>
    <button data-tab="flag" class="${TAB === "flag" ? "on" : ""}">Con aviso (${n(r => r.flags.length)})</button>
-   <button data-tab="all" class="${TAB === "all" ? "on" : ""}">Todos (${all.length})</button>
   </div>
   <div class="toolbar">
    ${esCart ? "" : `<select id="fCard"><option value="">Todas las tarjetas</option>${D.cards.filter(k => !k.virtual).map(k => `<option value="${k.id}" ${FILT.card === k.id ? "selected" : ""}>${esc(cardLabel(k))}</option>`).join("")}</select>`}
@@ -1117,6 +1118,71 @@ function nextPending(id) {
   if (TAB === "pend") { const rows = chargeRows(); OPEN = rows.length ? rows[0].id : null; }
   render();
 }
+/* ---------- Libro de compra: las facturas, con el cargo de tarjeta al que están vinculadas ---------- */
+function docLinks() {
+  const m = new Map();
+  for (const c of CHARGES) {
+    const o = S.over[c.id];
+    const idx = o && o.modo === "libro" ? o.docs : !o && LIBRO.has(c.id) && RES.get(c.id).fuente === "Libro de compra" ? LIBRO.get(c.id).docs.map(d => d.i) : [];
+    for (const i of idx) m.set(i, {c, manual: !!o});
+  }
+  return m;
+}
+function libroSwitch() {
+  const n = D.libro_compra.length, nc = CHARGES.filter(c => grupoCargo(c, RES.get(c.id)) === "libro").length;
+  return `<div class="tabs" style="margin-bottom:10px"><button data-lv="facturas" class="${LV === "facturas" ? "on" : ""}">Facturas del libro (${n})</button><button data-lv="cargos" class="${LV === "cargos" ? "on" : ""}">Cargos vinculados (${nc})</button></div>`;
+}
+function vFacturas() {
+  const L = docLinks(), docs = D.libro_compra.map((d, i) => ({...d, i}));
+  const nv = docs.filter(d => L.has(d.i)).length;
+  const rows = docs.filter(d => (FT === "sin" ? !L.has(d.i) : FT === "con" ? L.has(d.i) : true) &&
+    (!FQ || norm([d.razon, d.rut, d.folio, d.total].join(" ")).includes(norm(FQ)))).sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")));
+  let h = cabecera() + libroSwitch() + `<p class="sub">Facturas importadas en Archivos del mes. Haz clic en una para asociarla con el cargo de la tarjeta con que se pagó.
+    Las facturas pagadas por transferencia no tienen cargo de tarjeta y pueden quedar sin vincular.</p>
+  ${D.libro_compra.length ? "" : `<div class="note">Aún no se importa el libro de compra de ${esc(D.periodo_label)}. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>`}
+  ${D.libro_compra.length && !CHARGES.some(c => !cardById[c.card].virtual) ? `<div class="note">Para asociar facturas hay que importar los estados de cuenta de las tarjetas. <button class="lnk" data-go="carga">Ir a Archivos del mes</button></div>` : ""}
+  <div class="tabs"><button data-ft="all" class="${FT === "all" ? "on" : ""}">Todas (${docs.length})</button><button data-ft="sin" class="${FT === "sin" ? "on" : ""}">Sin cargo (${docs.length - nv})</button><button data-ft="con" class="${FT === "con" ? "on" : ""}">Vinculadas (${nv})</button></div>
+  <div class="toolbar"><input id="fQF" placeholder="Buscar proveedor, RUT, folio o monto" value="${esc(FQ)}" style="width:280px"><span class="muted small">${rows.length} facturas · ${clp(rows.reduce((a, d) => a + d.total, 0))}</span></div>
+  <div class="card" style="padding:0;max-height:calc(100vh - 290px);overflow:auto"><table>
+  <tr><th>Fecha</th><th>Proveedor</th><th>Folio</th><th class="n">Total</th><th>Cargo de tarjeta</th><th>Estado</th></tr>`;
+  for (const d of rows) {
+    const l = L.get(d.i);
+    h += `<tr class="click" data-openf="${d.i}"><td class="d">${fdate(d.fecha)}</td><td>${esc(d.razon)}<div class="small muted">${esc(d.rut || "")}${d.mes_anterior ? " · mes anterior" : ""}</div></td>
+      <td class="small">${esc(d.tipo_doc || "")} ${esc(d.folio)}</td><td class="n">${clp(d.total)}</td>
+      <td class="small">${l ? `${esc(l.c.desc)}<div class="muted">${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)}</div>` : '<span class="muted">—</span>'}</td>
+      <td>${l ? `<span class="tag t-ok">Vinculada</span><div class="small muted">${l.manual ? "manual" : "automática"}</div>` : '<span class="tag t-mute">Sin cargo</span>'}</td></tr>`;
+  }
+  return h + `</table></div>`;
+}
+function openFactura(i) {
+  OPENF = i;
+  const d = D.libro_compra[i]; if (!d) { OPENF = null; return closeDrawer(); }
+  const l = docLinks().get(i);
+  // cargos posibles: compras de tarjeta, por cercanía al monto y luego a la fecha
+  const cands = CHARGES.filter(c => c.monto > 0 && (!l || c.id !== l.c.id)).map(c => ({c, r: RES.get(c.id)}))
+    .sort((a, b) => Math.abs(a.r.amt - d.total) - Math.abs(b.r.amt - d.total) || (d.fecha ? daysBetween(a.c.fecha, d.fecha) - daysBetween(b.c.fecha, d.fecha) : 0)).slice(0, 12);
+  let h = `<button class="right" id="dClose">Cerrar</button><h3>Factura ${l ? '<span class="tag t-ok">Vinculada</span>' : '<span class="tag t-mute">Sin cargo</span>'}</h3>
+  <div class="resumen"><div><div class="de">${esc(d.razon)}</div><div class="meta">RUT ${esc(d.rut || "—")} · ${esc(d.tipo_doc || "Doc")} ${esc(d.folio)}</div><div class="meta">Fecha: ${fdate(d.fecha)}${d.mes_anterior ? " · mes anterior" : ""}</div></div>
+   <div class="amt">${clp(d.total)}</div></div>
+  ${l ? `<div class="sec"><b>Cargo vinculado</b><div class="small" style="margin:6px 0">${esc(l.c.desc)} · ${fdate(l.c.fecha)} · ${esc(cardLabel(cardById[l.c.card]))} · ${clp(RES.get(l.c.id).amt)} ${difTag(RES.get(l.c.id).amt, d.total)}</div>
+    <button id="fOpenC">Abrir el cargo</button> ${l.manual ? '<button id="fUnlink">Desvincular</button>' : '<span class="small muted">Vinculada automáticamente; para cambiarla, abre el cargo y vincula otra factura o clasifícalo.</span>'}</div>` : ""}
+  <div class="sec"><b>${l ? "Cambiar a otro cargo" : "Asociar con un cargo de tarjeta"}</b> <span class="small muted">ordenados por cercanía al monto ${clp(d.total)}</span>
+   ${cands.length ? `<table class="small">${cands.map(({c, r}) => `<tr><td><input type="radio" name="fcar" value="${esc(c.id)}"></td><td>${esc(c.desc)}<div class="muted">${fdate(c.fecha)} · ${esc(cardLabel(cardById[c.card]))} · ${esc(r.fuente)}</div></td><td class="n">${clp(r.amt)}</td><td class="dt">${difTag(r.amt, d.total)}</td></tr>`).join("")}</table>
+   <button class="pri" id="fLink" style="margin-top:8px">Vincular con el cargo marcado</button>
+   <div class="small muted" style="margin-top:6px">Si el cargo ya tenía facturas vinculadas a mano, esta se agrega a ellas.</div>` : '<p class="small muted">No hay cargos de tarjeta este mes. Importa los estados de cuenta en Archivos del mes.</p>'}</div>`;
+  const dr = $("#drawer"); dr.innerHTML = h; dr.classList.add("open"); $("#veil").classList.add("on");
+  $("#dClose").onclick = () => { OPENF = null; closeDrawer(); };
+  const quitar = () => { if (!l || !l.manual) return; const o = S.over[l.c.id]; o.docs = o.docs.filter(x => x !== i); if (!o.docs.length) delete S.over[l.c.id]; };
+  if ($("#fOpenC")) $("#fOpenC").onclick = () => { OPENF = null; OPEN = l.c.id; openDrawer(OPEN); };
+  if ($("#fUnlink")) $("#fUnlink").onclick = () => { quitar(); save(); render(); };
+  if ($("#fLink")) $("#fLink").onclick = () => {
+    const e = dr.querySelector("[name=fcar]:checked"); if (!e) return;
+    const c = CHARGES.find(x => x.id === e.value), o = S.over[c.id];
+    quitar();
+    S.over[c.id] = o && o.modo === "libro" ? {...o, docs: [...new Set([...o.docs, i])]} : {modo: "libro", docs: [i], glosa: c.desc};
+    save(); render();
+  };
+}
 function closeDrawer() { $("#drawer").classList.remove("open"); $("#veil").classList.remove("on"); }
 
 /* ---------- panel lateral de un pago: conciliar con su contrapartida ---------- */
@@ -1168,7 +1234,11 @@ function bind() {
   m.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => { PT = b.dataset.pt; OPEN = OPENP = null; SEL.clear(); render(); });
   m.querySelectorAll(".subnav [data-sub]").forEach(b => b.onclick = () => { SUB = b.dataset.sub; FILT.fuente = ""; OPEN = null; SEL.clear(); render(); });
   m.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { TAB = b.dataset.tab; SEL.clear(); render(); });
-  m.querySelectorAll("[data-open]").forEach(tr => tr.onclick = () => { OPENP = null; OPEN = tr.dataset.open; openDrawer(OPEN); });
+  m.querySelectorAll("[data-open]").forEach(tr => tr.onclick = () => { OPENP = OPENF = null; OPEN = tr.dataset.open; openDrawer(OPEN); });
+  m.querySelectorAll("[data-openf]").forEach(tr => tr.onclick = () => { OPEN = OPENP = null; OPENF = +tr.dataset.openf; openFactura(OPENF); });
+  m.querySelectorAll("[data-lv]").forEach(b => b.onclick = () => { LV = b.dataset.lv; OPEN = OPENF = null; render(); });
+  m.querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { FT = b.dataset.ft; render(); });
+  if ($("#fQF")) $("#fQF").oninput = debounce(e => { FQ = e.target.value; render(); $("#fQF").focus(); const v = $("#fQF").value; $("#fQF").setSelectionRange(v.length, v.length); }, 250);
   m.querySelectorAll("[data-go]").forEach(tr => tr.onclick = () => { VIEW = tr.dataset.go; OPEN = OPENP = null; SEL.clear(); render(); });
   m.querySelectorAll("[data-openp]").forEach(tr => tr.onclick = () => { OPEN = null; OPENP = tr.dataset.openp; openPago(OPENP); });
   m.querySelectorAll("[data-go-card]").forEach(tr => tr.onclick = () => { const id = tr.dataset.goCard; VIEW = "pagos"; TAB = "all"; if (cardById[id].virtual) SUB = "cart:" + id; else { SUB = "tc"; PT = "cargos"; FILT.card = id; } render(); });
@@ -1222,12 +1292,12 @@ function exportXlsx() {
   XLSX.writeFile(wb, `Respaldo_TC_${D.periodo}.xlsx`);
 }
 $("#navPagos").outerHTML = subsDe("pagos").map(k => `<a data-v="pagos" data-sub="${esc(k)}" class="sm">${esc(SUBS[k].t)} <span class="cnt" id="${subId(k)}"></span></a>`).join("");
-document.querySelectorAll("nav a").forEach(a => a.onclick = () => { VIEW = a.dataset.v; if (a.dataset.sub) SUB = a.dataset.sub; OPEN = OPENP = null; SEL.clear(); render(); });
-$("#veil").onclick = () => { OPEN = OPENP = null; closeDrawer(); };
+document.querySelectorAll("nav a").forEach(a => a.onclick = () => { VIEW = a.dataset.v; if (a.dataset.sub) SUB = a.dataset.sub; if (VIEW === "cargos") TAB = "all"; OPEN = OPENP = OPENF = null; SEL.clear(); render(); });
+$("#veil").onclick = () => { OPEN = OPENP = OPENF = null; closeDrawer(); };
 $("#btnSave").onclick = () => download(`avance_gastos_tc_${D.periodo}.json`, JSON.stringify(S, null, 1), "application/json");
 $("#btnLoad").onclick = () => $("#fileLoad").click();
 $("#fileLoad").onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(t => { localStorage.setItem(KEY, t); S = loadState(); render(); }); };
-document.addEventListener("keydown", e => { if (e.key === "Escape") { OPEN = OPENP = null; closeDrawer(); } });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { OPEN = OPENP = OPENF = null; closeDrawer(); } });
 IMPLOG = sessionStorage.getItem("gastosTCprod:implog") || ""; sessionStorage.removeItem("gastosTCprod:implog");
 VIEW = sessionStorage.getItem("gastosTCprod:vista") || "carga"; // la carga de datos es el primer paso del cierre (o vuelve a donde se importó)
 sessionStorage.removeItem("gastosTCprod:vista");
