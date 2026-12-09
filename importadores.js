@@ -369,6 +369,30 @@
     return rows;
   }
 
+  /* ---------- libro de remuneraciones (Buk) ----------
+     Una fila por trabajador con RUT y SUELDO LÍQUIDO; también se usan ANTICIPO, SOBREGIRO, RETENCIÓN JUDICIAL, PRÉSTAMOS y DÍAS TRABAJADOS.
+     Arriba trae "Periodo: Noviembre 2026". */
+  async function parseLibroRem(file) {
+    const wb = await readBook(file), T = tableFrom(wb, ["RUT", "SUELDO LIQUIDO"]);
+    if (!T) throw new Error(file.name + ': no parece un libro de remuneraciones de Buk (faltan las columnas "RUT" y "SUELDO LÍQUIDO")');
+    const c = {rut: T.col("RUT"), cod: T.col("CODIGO"), ap: T.col("AP PATERNO"), am: T.col("AP MATERNO"), nom: T.col("NOMBRES"), dias: T.col("DIAS TRABAJADOS"),
+      liq: T.col("SUELDO LIQUIDO"), ant: T.col("ANTICIPO"), sob: T.col("SOBREGIRO"), rj: T.col("RETENCION JUDICIAL"), pre: T.col("PRESTAMOS/CREDITOS PERSONALES", "PRESTAMOS"),
+      hab: T.col("TOTAL HABERES"), des: T.col("TOTAL DESCUENTOS")};
+    const rows = [];
+    for (const r of T.rows) {
+      const n = i => { const v = val(r, i); return typeof v === "number" ? Math.round(v) : v ? numCl(v) : 0; };
+      const rut = String(val(r, c.rut) ?? "").trim();
+      if (!/^\d{1,2}\.?\d{3}\.?\d{3}-?[\dkK]$/.test(rut)) continue; // totales y filas vacías
+      rows.push({rut, codigo: String(val(r, c.cod) ?? "").trim(), nombre: [val(r, c.ap), val(r, c.am)].filter(Boolean).join(" ") + (val(r, c.nom) ? ", " + val(r, c.nom) : ""),
+        dias: n(c.dias), liquido: n(c.liq), anticipo: n(c.ant), sobregiro: n(c.sob), retencion: n(c.rj), prestamos: n(c.pre), haberes: n(c.hab), descuentos: n(c.des)});
+    }
+    if (!rows.length) throw new Error(file.name + ": el libro de remuneraciones no trae trabajadores");
+    let periodo = "";
+    for (const r of sheetRows(wb.Sheets[T.sheet]).slice(0, 10)) { const m = norm((r || []).join(" ")).match(/PERIODO:?\s*([A-Z]+)\s+(\d{4})/);
+      if (m) { const i = MESES.findIndex(x => norm(x) === m[1]); if (i >= 0) periodo = `${m[2]}-${String(i + 1).padStart(2, "0")}`; break; } }
+    return {rows, periodo};
+  }
+
   // viajes de Cabify o Uber ("Cabify clasificado" / "Uber clasificado": hojas Consumption reports y PARAMS)
   // número con punto o coma decimal ("4718.00", "4.718,00", "13293")
   function numAny(v) {
@@ -547,6 +571,10 @@
   D.masivos = IMP.masivos && IMP.masivos.SCOTIA ? IMP.masivos.SCOTIA.rows : [];
   D.nominas = Object.entries(IMP.nominas || {}).map(([k, n]) => ({...n, key: k}));
   if (D.nominas.length) D.fuente.nominas = D.nominas.map(n => n.cuando).sort().slice(-1)[0];
+  // remuneraciones: libro Buk del mes y nóminas del mes siguiente (rezagos pagados a inicios de M+1)
+  D.remu = IMP.remu ? IMP.remu.rows : [];
+  if (IMP.remu) { D.archivos.remu = IMP.remu.archivo; D.fuente.remu = IMP.remu.cuando; }
+  D.nominas_sig = window.TC_MES_SIG ? Object.entries(leerImp(window.TC_MES_SIG).nominas || {}).map(([k, n]) => ({...n, key: k})) : [];
   if (IMP.pagos) for (const [b, x] of Object.entries(IMP.pagos)) {
     D.pagos = D.pagos.filter(p => p.banco !== b).concat(x.rows); D.archivos["pagos:" + b] = x.archivo; D.fuente["pagos:" + b] = x.cuando;
   }
@@ -828,6 +856,15 @@
       saveImp();
       return {ok, errs};
     },
+    // libro de remuneraciones de Buk: reemplaza el del mes
+    async remu(file) {
+      const {rows, periodo} = await parseLibroRem(file);
+      const av = periodo && periodo !== D.periodo ? [`El libro es de ${mesNom(periodo)} y estás en ${mesNom(D.periodo)}.`] : [];
+      if (IMP.remu && JSON.stringify(IMP.remu.rows) === JSON.stringify(rows)) av.push(`Es idéntico al libro ya cargado ("${IMP.remu.archivo}", importado ${IMP.remu.cuando}).`);
+      const aceptado = confirmar(av);
+      IMP.remu = {rows, periodo, archivo: file.name, cuando: stamp()}; saveImp();
+      return {ok: [`${rows.length} trabajadores, líquido $${rows.reduce((a, r) => a + r.liquido, 0).toLocaleString("es-CL")}`].concat(aceptado), errs: []};
+    },
     // reportes de finiquitos del MIDT: se pueden elegir varios; un finiquito que ya estaba (mismo RUT, fecha de término y monto) se actualiza
     async midt(files) {
       const ok = [], errs = [];
@@ -849,6 +886,6 @@
       else delete IMP[k];
       saveImp();
     },
-    _parsers: {parseMasivos, parseNomina, parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion, parsePagos, parseMovilidad, parseMayor, parsePlan}
+    _parsers: {parseLibroRem, parseMasivos, parseNomina, parseEC, parseCartola, parseLibro, parseRendiciones, parseClasificacion, parsePagos, parseMovilidad, parseMayor, parsePlan}
   };
 })();

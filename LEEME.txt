@@ -41,6 +41,13 @@ Cómo cargar un mes
    (FNQ MIDT). En la misma fila abre "Pagos TGR" e importa el MIDT; queda guardado para todos los meses. Cada pago
    se concilia con la combinación de finiquitos que suma exactamente su monto, ratificados (o terminados, si no hay
    ratificación) entre 30 días antes y 3 días después del pago. Un pago sin combinación queda pendiente.
+   Remuneraciones (2 · Conciliación > Remuneraciones): importa el Libro de Remuneraciones de Buk del mes (Excel) en Archivos del mes
+   o en la misma vista. Se cruza por RUT el SUELDO LÍQUIDO del libro contra las nóminas de remuneraciones (consulta-nomina con convenio
+   de remuneraciones) y los pagos TGR del MIDT. Las nóminas se clasifican por su nombre: sueldo del mes, anticipo, retención judicial,
+   préstamo, remuneración de otro mes (rezago) u otro pago (bono, reliquidación). Las nóminas importadas en el mes siguiente cuyo nombre
+   trae este mes cuentan como rezago. Estados: Calza, Pagado en rezago, Pagado en finiquito (TGR), Desvinculado sin MIDT, Pago menor o
+   mayor, Sin pago y Pagado sin estar en el libro; marcas: anticipo no descontado por Buk, anticipo descontado sin pago, préstamo y pago
+   fuera del libro. Cada trabajador se puede marcar como revisado con un comentario, y la vista se exporta a Excel.
    Traspasos entre cuentas propias (glosa con el RUT 76107191-2 o "TRANSF. A CTA.CTE") y pagos de Previred quedan
    conciliados solos: no llevan asiento ni contrapartida, solo un comentario opcional.
    Al abrir una factura del libro o una rendición, los cargos candidatos se separan en pestañas por tipo de pago

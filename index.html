@@ -222,6 +222,7 @@ nav a,button,tr.click td{transition:background-color .12s,opacity .12s}
   <a data-v="cargos" data-sub="rend" class="sm">Rendiciones <span class="cnt" id="c-sub-rend"></span></a>
   <a data-v="pagos" data-sub="" class="par">Pagos <span class="cnt" id="c-pagos"></span></a>
   <div id="navPagos"></div>
+  <a data-v="remu" class="par">Remuneraciones <span class="cnt" id="c-remu"></span></a>
   <div class="grp">3 · Cierre</div>
   <a data-v="concil">Conciliación por cuenta <span class="cnt" id="c-concil"></span></a>
   <a data-v="export">Exportar</a>
@@ -280,7 +281,7 @@ function loadState() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
   s = s || {};
-  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {}; s.sinTC = s.sinTC || {}; s.coment = s.coment || {}; s.rendCta = s.rendCta || {};
+  s.over = s.over || {}; s.rules = s.rules || {}; s.pagos = s.pagos || {}; s.sinTC = s.sinTC || {}; s.coment = s.coment || {}; s.rendCta = s.rendCta || {}; s.remu = s.remu || {};
   s.cfg = Object.assign(structuredClone(DEFAULT_CFG), s.cfg || {});
   for (const c of D.cards) s.cfg.cards[c.id] = Object.assign({}, DEFAULT_CFG.cards[c.id], s.cfg.cards[c.id] || {});
   return s;
@@ -713,15 +714,15 @@ function counts() {
   const pp = ppTC + subsDe("pagos").reduce((a, k) => a + pg(k), 0);
   const cm = concilModel().filter(x => Math.abs(x.dif) >= 1).length;
   const set = (id, n) => { const e = $(id); e.textContent = n; e.classList.toggle("zero", !n); };
-  set("#c-cargos", pend); for (const k of Object.keys(SUBS)) set("#" + subId(k), pd(k) + (k === "tc" ? ppTC : 0)); set("#c-carga", cargaFaltan()); set("#c-pagos", pp); set("#c-concil", cm);
+  set("#c-cargos", pend); for (const k of Object.keys(SUBS)) set("#" + subId(k), pd(k) + (k === "tc" ? ppTC : 0)); set("#c-carga", cargaFaltan()); set("#c-pagos", pp); set("#c-concil", cm); set("#c-remu", D.remu.length ? remuModel().ws.filter(w => w.pend).length : 0);
 }
 function render() {
   if (SUBS[SUB] && SUBS[SUB].v !== VIEW && (VIEW === "cargos" || VIEW === "pagos")) SUB = subsDe(VIEW)[0];
   recompute(); counts();
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.v === VIEW && (a.dataset.sub === undefined || !a.dataset.sub || a.dataset.sub === SUB)));
-  $("#main").innerHTML = ({resumen: vResumen, carga: vCarga, cargos: vCargos, pagos: vPagos, concil: vConcil, export: vExport, config: vConfig, catalogos: vCatalogos})[VIEW]();
+  $("#main").innerHTML = ({resumen: vResumen, carga: vCarga, cargos: vCargos, pagos: vPagos, concil: vConcil, export: vExport, config: vConfig, catalogos: vCatalogos, remu: vRemu})[VIEW]();
   bind();
-  if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else if (OPENF !== null) openDoc(OPENF); else closeDrawer();
+  if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else if (OPENF !== null) openDoc(OPENF); else if (OPENR && VIEW === "remu") openRemu(OPENR); else closeDrawer();
 }
 function cardLabel(k) { if (k.virtual) return "Cartola · " + k.titular; return k.titular + " · " + (k.banco === "BCHILE" ? "BChile" : "Scotia") + " " + (k.tipo === "NACIONAL" ? "Nac" : "Int") + " ·" + k.last4; }
 
@@ -1000,6 +1001,9 @@ function cargaModel() {
   R.push(imp("rendiciones", {grupo: "Respaldos de los cargos", fuente: "Rendiciones", archivo: A.rendiciones, n: D.rendiciones.filter(r => !r.mes_anterior).length, unidad: "rendiciones"}));
   for (const f of ["CABIFY", "UBER"]) { const n = D.movilidad.filter(m => m.fuente === f && !m.mes_anterior).length, nom = f === "CABIFY" ? "Cabify" : "Uber";
     R.push(imp("movilidad:" + f, {grupo: "Respaldos de los cargos", fuente: "Viajes " + nom, archivo: A["movilidad:" + f] || "", n, unidad: "viajes", nota: n ? "" : f === "UBER" ? 'Importa el CSV de transacciones de Uber o el "Uber clasificado"' : 'Importa el invoice de Cabify (CSV o XLS) o el "Cabify clasificado"'})); }
+  // remuneraciones: libro de Buk (las nóminas y el MIDT se importan en la fila de la cartola Scotiabank)
+  R.push(imp("remu", {grupo: "Remuneraciones", fuente: "Libro de remuneraciones (Buk)", archivo: A.remu, n: D.remu.length, unidad: "trabajadores",
+    nota: D.remu.length ? "" : "Excel del libro de Buk del mes: se concilia en Remuneraciones contra las nóminas de la cartola Scotiabank y los pagos TGR"}));
   // 4. contabilidad
   const mayores = Object.entries(D.mayor);
   if (!mayores.length) R.push(imp("mayor", {grupo: "Contabilidad", fuente: "Mayor de las cuentas de tarjeta (2-1-01-14 y 2-1-01-17)", archivo: "", n: 0, unidad: "movimientos del mes",
@@ -1033,6 +1037,7 @@ function vCarga() {
     "Cartolas bancarias": "Todos los pagos de las cuentas corrientes (tarjetas, pagos masivos, transferencias, impuestos) y la cartola débito. Se concilian en 2 · Conciliación > Pagos.",
     "Respaldos de los cargos": "Documentos con que se concilia cada cargo.",
     "Contabilidad": "Mayor de las cuentas de tarjeta.",
+    "Remuneraciones": "Libro de Buk del mes. Las nóminas de remuneraciones y el MIDT se importan arriba, en Scotiabank cuenta corriente.",
   };
   let h = `<div class="page-h"><div><h2>Archivos del mes</h2><p class="sub">Primer paso del cierre: revisa qué llegó y qué falta antes de conciliar. Cada fuente tiene su botón Importar; lo que importes reemplaza lo anterior de esa fuente y queda guardado con el avance del mes.</p></div>
    <div class="mes-sel"><label for="selMes">Mes a procesar</label><select id="selMes">${meses.map(m => `<option value="${m}" ${m === D.periodo ? "selected" : ""}>${esc(mesLabel(m))}</option>`).join("")}</select>
@@ -1193,12 +1198,219 @@ function tgrFila() {
 function mesLabel(m) { if (!m) return ""; const [y, mm] = m.split("-").map(Number); return ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"][mm - 1] + " " + y; }
 function cargaFaltan() { return cargaModel().filter(r => r.estado === "falta").length; }
 
+/* ---------- remuneraciones: libro Buk contra nóminas Scotiabank y finiquitos TGR ----------
+   Llave: RUT sin puntos ni guion. Las nóminas de remuneraciones (convenio con "remuneración") se separan por su nombre:
+   sueldo del mes, anticipo, retención judicial, préstamo, de otro mes (rezago de un mes anterior) u otro pago (bono, reliquidación).
+   Las nóminas importadas en el mes siguiente cuyo nombre trae este mes son rezagos de este mes.
+   Un trabajador sin pago en nómina se busca en el MIDT: si su finiquito está dentro de un pago TGR calzado, su último sueldo se pagó ahí. */
+const MESES_N = ["ENERO","FEBRERO","MARZO","ABRIL","MAYO","JUNIO","JULIO","AGOSTO","SEPTIEMBRE","OCTUBRE","NOVIEMBRE","DICIEMBRE"];
+const NOPAGO_RX = /RECHAZ|NO PAGAD|DEVUEL/i;
+function nomCat(n, mes) {
+  const t = norm(n.nombre), mi = MESES_N.findIndex(m => t.includes(m));
+  if (/ANTICIPO/.test(t)) return "ant";
+  if (/RETENCION/.test(t)) return "rj";
+  if (/PRESTAMO/.test(t)) return "prest";
+  if (mi >= 0 && mi + 1 !== mes) return "otromes";
+  if (/REMUNERA|SUELDO|LIQUID|\bROL\b/.test(t)) return "liq";
+  return "otro";
+}
+const NOMCAT = {liq: "Sueldo del mes", ant: "Anticipo", rj: "Retención judicial", prest: "Préstamo", otromes: "Remuneración de otro mes", otro: "Otro pago (bono, reliquidación)", rez: "Rezago pagado el mes siguiente"};
+const RST = {ok: ["Calza", "t-ok"], rezpag: ["Pagado en rezago", "t-ok"], fintgr: ["Pagado en finiquito (TGR)", "t-ok"], cero: ["Sin líquido", "t-mute"], sobregiro: ["Sobregiro", "t-mute"],
+  rj: ["Retención judicial", "t-mute"], mesant: ["Rezago de otro mes", "t-mute"],
+  finpend: ["Finiquito sin pago TGR", "t-pend"], desv: ["Desvinculado · falta MIDT", "t-pend"], menor: ["Pago menor", "t-pend"], mayor: ["Pago mayor", "t-over"],
+  sinpago: ["Sin pago", "t-bad"], fuera: ["Pagado sin estar en el libro", "t-bad"]};
+const RTAG = {antnd: ["Anticipo no descontado", "t-bad"], antsp: ["Anticipo descontado sin pago", "t-pend"], mesant: ["Rezago de otro mes", "t-mute"], prest: ["Préstamo empresa", "t-over"], otro: ["Pago fuera del libro", "t-over"]};
+const R_OKST = new Set(["ok", "rezpag", "fintgr", "cero", "sobregiro", "rj", "mesant"]);
+let _REMU = null, _REMUK = "";
+function remuModel() {
+  const mes = +D.periodo.slice(5, 7), mesTxtN = MESES_N[mes - 1];
+  const T = TGRFIN();
+  const key = D.remu.length + "|" + D.nominas.length + "|" + D.nominas_sig.length + "|" + D.midt.length + "|" + T.usados.size;
+  if (_REMU && _REMUK === key) return _REMU;
+  const noms = D.nominas.filter(n => n.tipo === "Remuneraciones").map(n => ({n, cat: nomCat(n, mes)}));
+  const sig = D.nominas_sig.filter(n => n.tipo === "Remuneraciones" && norm(n.nombre).includes(mesTxtN) && !/ANTICIPO|RETENCION|PRESTAMO/.test(norm(n.nombre))).map(n => ({n, cat: "rez"}));
+  const W = new Map(), get = k => { if (!W.has(k)) W.set(k, {k, lib: null, pagos: [], tot: {liq: 0, ant: 0, rj: 0, prest: 0, otromes: 0, otro: 0, rez: 0}}); return W.get(k); };
+  for (const r of D.remu) get(rutBase(r.rut)).lib = r;
+  for (const {n, cat} of noms.concat(sig)) for (const p of n.pagos) {
+    if (NOPAGO_RX.test(p.estado)) continue;
+    const w = get(rutBase(p.rut)); w.pagos.push({n, p, cat}); w.tot[cat] += p.monto; if (!w.nombreBanco) w.nombreBanco = p.nombre;
+  }
+  const midtDe = new Map(); for (const f of D.midt) { const k = rutBase(f.rut); if (!midtDe.has(k) || f.fin > midtDe.get(k).fin) midtDe.set(k, f); }
+  for (const w of W.values()) {
+    const L = w.lib, t = w.tot, P = t.liq, R = t.rez;
+    w.rut = L ? L.rut : (w.pagos[0] || {p: {}}).p.rut; w.nombre = L ? L.nombre : w.nombreBanco || "";
+    w.libLiq = L ? L.liquido : 0; w.pag = P + R; w.dif = w.pag - w.libLiq; w.fin = midtDe.get(w.k) || null;
+    if (!L) w.st = t.rj && !t.liq && !t.ant ? "rj" : t.otromes && !t.liq && !t.ant && !t.prest && !t.otro ? "mesant" : "fuera";
+    else if (!L.liquido && !w.pag) w.st = L.sobregiro ? "sobregiro" : "cero";
+    else if (P === L.liquido) w.st = "ok";
+    else if (P + R === L.liquido) w.st = "rezpag";
+    else if (!w.pag && w.fin) w.st = T.usados.has(w.fin) ? "fintgr" : "finpend";
+    else if (!w.pag) w.st = L.dias < 30 ? "desv" : "sinpago";
+    else w.st = w.pag < L.liquido ? "menor" : "mayor";
+    if (w.st === "fintgr") w.dif = 0;
+    w.tags = [];
+    if (L && t.ant > L.anticipo) w.tags.push("antnd");
+    if (L && t.ant < L.anticipo) w.tags.push("antsp");
+    if (L && t.otromes) w.tags.push("mesant");
+    if (t.prest) w.tags.push("prest");
+    if (t.otro) w.tags.push("otro");
+    const marca = S.remu[w.k] || {};
+    w.rev = !!marca.rev; w.nota = marca.nota || "";
+    w.pend = !w.rev && (!R_OKST.has(w.st) || w.tags.some(x => x !== "mesant"));
+  }
+  const ws = [...W.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const s = f => ws.reduce((a, w) => a + f(w), 0);
+  const tot = {
+    lib: s(w => w.libLiq), liq: s(w => w.lib ? w.tot.liq : 0), rez: s(w => w.lib ? w.tot.rez : 0),
+    antL: D.remu.reduce((a, r) => a + r.anticipo, 0), antP: s(w => w.tot.ant), rjL: D.remu.reduce((a, r) => a + r.retencion, 0), rjP: s(w => w.tot.rj),
+    otromes: s(w => w.tot.otromes), prest: s(w => w.tot.prest), otro: s(w => w.tot.otro),
+    porSt: st => ws.filter(w => w.st === st), sumDif: st => ws.filter(w => w.st === st).reduce((a, w) => a + (w.libLiq - w.pag), 0)
+  };
+  _REMUK = key; return _REMU = {ws, tot, noms, sig, T};
+}
+let RT = "cuadra", RF = "pend", RQ = "", OPENR = null;
+const rTag = w => `<span class="tag ${RST[w.st][1]}">${RST[w.st][0]}</span>${w.tags.map(t => `<span class="tag ${RTAG[t][1]}">${RTAG[t][0]}</span>`).join("")}${w.rev ? '<span class="tag t-info">Revisado</span>' : ""}`;
+function vRemu() {
+  const head = `<div class="page-h"><div><h2>Remuneraciones</h2><p class="sub">Libro de remuneraciones de Buk contra las nóminas de pago de Scotiabank, los cargos de la cartola y los finiquitos pagados vía TGR (MIDT).</p></div>
+    <div><button class="sm ${D.remu.length ? "" : "pri"}" data-imp="remu">${D.remu.length ? "Reemplazar libro…" : "Importar libro de remuneraciones…"}</button></div></div>
+    ${IMPLOG ? `<div class="note implog">${esc(IMPLOG)}</div>` : ""}`;
+  if (!D.remu.length) return head + `<div class="note">Importa el Libro de Remuneraciones de Buk del mes (Excel). Las nóminas «consulta-nomina» y el reporte de finiquitos del MIDT se importan en Archivos del mes, en la fila de la cartola Scotiabank (Pagos masivos y Pagos TGR), y sirven también aquí.
+    ${D.nominas.some(n => n.tipo === "Remuneraciones") ? "" : " Aún no hay nóminas de remuneraciones importadas en este mes."}</div><input type="file" id="impFile" hidden>`;
+  const M = remuModel(), pend = M.ws.filter(w => w.pend).length;
+  const tabs = [["cuadra", "Cuadratura"], ["trab", `Trabajadores${pend ? ` <span class="nb">${pend}</span>` : ""}`], ["banco", "Cartola y nóminas"]];
+  const body = RT === "trab" ? vRemuTrab(M) : RT === "banco" ? vRemuBanco(M) : vRemuCuadra(M);
+  return head + `<div class="tabs">${tabs.map(([k, t]) => `<button data-rt="${k}" class="${RT === k ? "on" : ""}">${t}</button>`).join("")}</div>${body}<input type="file" id="impFile" hidden>`;
+}
+function vRemuCuadra(M) {
+  const t = M.tot, ws = M.ws.filter(w => w.lib), fila = (txt, st, n, m, tag, go) => `<tr ${go ? `class="click" data-rf="${go}"` : ""}><td style="padding-left:32px">${txt}</td><td class="n">${n}</td><td class="n">${clp(-m)}</td><td>${tag}</td></tr>`;
+  const grupos = [["fintgr", "Pagados dentro del finiquito (pago TGR calzado con el MIDT)", '<span class="tag t-ok">Calza con TGR</span>'],
+    ["rezpag", "Pagados en parte con rezago del mes siguiente", '<span class="tag t-ok">Rezago pagado</span>'],
+    ["finpend", "Con finiquito en el MIDT, pero sin pago TGR calzado", '<span class="tag t-pend">Revisar TGR</span>'],
+    ["desv", "Desvinculados sin pago en nómina (último sueldo va en el finiquito)", '<span class="tag t-pend">Falta MIDT</span>'],
+    ["menor", "Pagados de menos: se espera rezago el mes siguiente", `<span class="tag t-pend">${D.nominas_sig.length ? "Sin rezago" : "Falta nóminas " + esc(mesLabel(window.TC_MES_SIG))}</span>`],
+    ["mayor", "Pagados de más", '<span class="tag t-over">Revisar</span>'],
+    ["sinpago", "Sin pago y sin finiquito", '<span class="tag t-bad">Revisar</span>']];
+  let expl = 0, filas = "";
+  for (const [st, txt, tag] of grupos) { const g = t.porSt(st); if (!g.length) continue; const m = g.reduce((a, w) => a + (w.libLiq - w.pag) + (st === "rezpag" ? w.tot.rez : 0), 0);
+    expl += m; filas += fila(txt, st, g.length, m, tag, st); }
+  const sinExpl = t.lib - t.liq - expl;
+  const tgr = M.T.pagos, tgrOk = M.T.porCargo.size, prev = CHARGES.filter(c => c.src === "cartola" && PREVIRED_RX.test(c.desc));
+  const fuera = t.porSt("fuera");
+  return `<div class="kpis">
+   <div class="kpi"><div class="l">Líquido según libro</div><div class="v">${clp(t.lib)}</div><div class="s">${ws.length} trabajadores</div></div>
+   <div class="kpi"><div class="l">Pagado en nóminas de sueldo</div><div class="v">${clp(t.liq)}</div><div class="s">${M.noms.filter(x => x.cat === "liq").length} nóminas del mes</div></div>
+   <div class="kpi"><div class="l">Diferencia</div><div class="v ${t.lib - t.liq ? "warn" : "ok"}">${clp(t.lib - t.liq)}</div><div class="s">${clp(sinExpl)} sin explicar</div></div>
+   <div class="kpi"><div class="l">Por revisar</div><div class="v ${M.ws.some(w => w.pend) ? "warn" : "ok"}">${M.ws.filter(w => w.pend).length}</div><div class="s">trabajadores con diferencia o marca</div></div></div>
+  <section class="card"><h3>Del líquido del libro a lo pagado por banco</h3><table>
+   <tr><th>Concepto</th><th class="n">Trab.</th><th class="n">Monto</th><th>Estado</th></tr>
+   <tr><td><b>Líquido a pagar según libro</b></td><td class="n">${ws.filter(w => w.libLiq).length}</td><td class="n"><b>${clp(t.lib)}</b></td><td></td></tr>
+   ${fila("Pagado en nóminas de sueldo del mes", "", ws.filter(w => w.tot.liq).length, t.liq, '<span class="tag t-ok">Nóminas</span>', "")}
+   ${filas}
+   <tr class="tot"><td><b>Diferencia sin explicar</b></td><td></td><td class="n"><b>${clp(sinExpl)}</b></td><td>${Math.abs(sinExpl) < 1 ? '<span class="tag t-ok">Cuadra</span>' : '<span class="tag t-bad">Revisar</span>'}</td></tr>
+  </table></section>
+  <section class="card"><h3>Otros pagos de personal del mes</h3><table>
+   <tr><th>Concepto</th><th class="n">Libro</th><th class="n">Banco</th><th class="n">Diferencia</th><th>Lectura</th></tr>
+   <tr class="click" data-rf="antnd"><td>Anticipos</td><td class="n">${clp(t.antL)}</td><td class="n">${clp(t.antP)}</td><td class="n">${clp(t.antP - t.antL)}</td>
+    <td>${t.antP === t.antL ? '<span class="tag t-ok">Calza</span>' : ""}${M.ws.filter(w => w.tags.includes("antnd")).length ? `<span class="tag t-bad">${M.ws.filter(w => w.tags.includes("antnd")).length} no descontados por Buk (quedan en 1-1-04-01)</span>` : ""}${M.ws.filter(w => w.tags.includes("antsp")).length ? `<span class="tag t-pend">${M.ws.filter(w => w.tags.includes("antsp")).length} descontados sin pago</span>` : ""}</td></tr>
+   <tr class="click" data-rf="rj"><td>Retención judicial</td><td class="n">${clp(t.rjL)}</td><td class="n">${clp(t.rjP)}</td><td class="n">${clp(t.rjP - t.rjL)}</td><td>${t.rjP === t.rjL ? '<span class="tag t-ok">Calza</span>' : '<span class="tag t-pend">Revisar</span>'}</td></tr>
+   ${t.otromes ? `<tr class="click" data-rf="mesant"><td>Remuneraciones de otro mes pagadas en ${esc(D.periodo_label)}</td><td class="n">—</td><td class="n">${clp(t.otromes)}</td><td class="n">${clp(t.otromes)}</td><td><span class="tag t-mute">Se concilian contra el libro de ese mes</span></td></tr>` : ""}
+   ${t.prest ? `<tr class="click" data-rf="prest"><td>Préstamos de la empresa</td><td class="n">—</td><td class="n">${clp(t.prest)}</td><td class="n">${clp(t.prest)}</td><td><span class="tag t-over">Van a préstamos al personal; verificar la cuota en el libro</span></td></tr>` : ""}
+   ${t.otro ? `<tr class="click" data-rf="otro"><td>Otros pagos por nómina de remuneraciones (bonos, reliquidaciones)</td><td class="n">—</td><td class="n">${clp(t.otro)}</td><td class="n">${clp(t.otro)}</td><td><span class="tag t-over">Buk los descontará como anticipo</span></td></tr>` : ""}
+   ${fuera.length ? `<tr class="click" data-rf="fuera"><td>Pagos a RUT que no están en el libro</td><td class="n">—</td><td class="n">${clp(fuera.reduce((a, w) => a + w.pag + w.tot.ant + w.tot.prest + w.tot.otro, 0))}</td><td></td><td><span class="tag t-bad">${fuera.length} RUT</span></td></tr>` : ""}
+   <tr class="click" data-rt="banco"><td>Finiquitos pagados vía TGR</td><td class="n">MIDT</td><td class="n">${clp(tgr.reduce((a, c) => a + c.monto, 0))}</td><td></td><td>${!tgr.length ? '<span class="tag t-mute">Sin pagos TGR</span>' : tgrOk === tgr.length ? '<span class="tag t-ok">Todos con finiquitos</span>' : `<span class="tag t-pend">${tgr.length - tgrOk} de ${tgr.length} sin finiquitos${D.midt.length ? "" : " (falta MIDT)"}</span>`}</td></tr>
+   ${prev.length ? `<tr><td>Cotizaciones Previred (período anterior)</td><td class="n">—</td><td class="n">${clp(prev.reduce((a, c) => a + c.monto, 0))}</td><td></td><td><span class="tag t-mute">Las de ${esc(D.periodo_label)} se pagan el mes siguiente</span></td></tr>` : ""}
+  </table></section>`;
+}
+function vRemuTrab(M) {
+  const F = [["pend", "Por revisar", w => w.pend], ["fin", "Finiquitos", w => ["fintgr", "finpend", "desv"].includes(w.st)], ["menor", "Pago menor o mayor", w => ["menor", "mayor", "rezpag", "sinpago"].includes(w.st)],
+    ["antnd", "Anticipos", w => w.tags.includes("antnd") || w.tags.includes("antsp")], ["fuera", "Fuera del libro", w => w.st === "fuera" || w.tags.some(t => ["prest", "otro"].includes(t))],
+    ["mesant", "Otro mes", w => w.st === "mesant" || w.tags.includes("mesant")], ["rj", "Retención judicial", w => w.st === "rj"], ["ok", "Calzan", w => w.st === "ok" && !w.tags.length], ["todos", "Todos", () => true]];
+  const ALIAS = {fintgr: "fin", finpend: "fin", desv: "fin", rezpag: "menor", mayor: "menor", sinpago: "menor", prest: "fuera", otro: "fuera", sobregiro: "todos", cero: "todos"};
+  if (!F.some(f => f[0] === RF)) RF = ALIAS[RF] || "pend";
+  const f = F.find(x => x[0] === RF)[2], q = norm(RQ);
+  const rows = M.ws.filter(f).filter(w => !q || norm(w.nombre + " " + w.rut).includes(q));
+  return `<div class="seg">${F.map(([k, t, fn]) => { const n = M.ws.filter(fn).length; return `<button data-rf="${k}" class="${RF === k ? "on" : ""}">${t}${n && !["ok", "todos", "rj", "mesant"].includes(k) ? `<span class="nb">${n}</span>` : ` <span class="muted">${n}</span>`}</button>`; }).join("")}</div>
+  <div class="toolbar"><input id="rQ" placeholder="Buscar por nombre o RUT" value="${esc(RQ)}" style="width:260px"><span class="muted small">${rows.length} trabajadores · diferencia ${clp(rows.reduce((a, w) => a + w.dif, 0))}</span><span style="flex:1"></span><button class="sm" id="rXls">Exportar Excel</button></div>
+  <section class="card" style="padding:0"><table><tr><th>Trabajador</th><th class="n">Días</th><th class="n">Líquido libro</th><th class="n">Pagado</th><th class="n">Diferencia</th><th class="n">Anticipo libro / banco</th><th>Estado</th></tr>
+  ${rows.map(w => `<tr class="click" data-openr="${esc(w.k)}"><td><b>${esc(w.nombre)}</b><div class="muted small">${esc(w.rut)}${w.lib ? "" : " · no está en el libro"}</div></td><td class="n">${w.lib ? w.lib.dias : ""}</td>
+    <td class="n">${clp(w.libLiq)}</td><td class="n">${clp(w.pag || w.tot.rj)}</td><td class="n" data-sort="${w.dif}">${w.st === "rj" || w.st === "mesant" ? "" : `<span class="${w.dif ? "warn" : ""}">${clp(w.dif)}</span>`}</td>
+    <td class="n">${w.lib && (w.lib.anticipo || w.tot.ant) ? clp(w.lib.anticipo) + " / " + clp(w.tot.ant) : ""}</td><td>${rTag(w)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Nada en esta pestaña.</td></tr>`}
+  </table></section>`;
+}
+function vRemuBanco(M) {
+  const MM = masivosModel(), rem = MM.cartola.filter(x => x.tipo === "Remuneraciones");
+  const cat = n => { const x = M.noms.find(y => y.n === n); return x ? NOMCAT[x.cat] : ""; };
+  const tgr = M.T.pagos, prev = CHARGES.filter(c => c.src === "cartola" && PREVIRED_RX.test(c.desc));
+  const sueltas = MM.sueltas.filter(n => n.tipo === "Remuneraciones");
+  return `<section class="card"><h3>Nóminas de remuneraciones en la cartola</h3><table>
+   <tr><th>Fecha</th><th>Línea de la cartola</th><th>Nómina</th><th>Tipo</th><th class="n">Pagos</th><th class="n">Cargo</th><th class="n">Total nómina</th><th>Estado</th></tr>
+   ${rem.map(x => `<tr><td class="d">${fdate(x.fecha)}</td><td>${esc(x.desc)}</td><td>${x.nom ? esc(x.nom.nombre) : '<span class="muted">—</span>'}</td><td class="muted">${x.nom ? esc(cat(x.nom)) : ""}</td>
+     <td class="n">${x.nom ? x.nom.pagos.length : ""}</td><td class="n">${clp(x.monto)}</td><td class="n">${x.nom ? clp(pagado(x.nom)) : ""}</td>
+     <td>${x.estado === "ok" ? '<span class="tag t-ok">Cuadra</span>' : x.estado === "dif" ? '<span class="tag t-pend">Diferencia</span>' : '<span class="tag t-bad">Falta nómina</span>'}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Sin líneas REMUNERACION en la cartola Scotiabank de ${esc(D.periodo_label)}.</td></tr>`}
+   ${sueltas.map(n => `<tr><td class="d">${fdate(n.fecha_cargo)}</td><td class="muted">${esc(n.archivo)}</td><td>${esc(n.nombre)}</td><td class="muted">${esc(cat(n))}</td><td class="n">${n.pagos.length}</td><td></td><td class="n">${clp(pagado(n))}</td><td><span class="tag t-mute">Sin cartola</span></td></tr>`).join("")}
+  </table>${M.sig.length ? `<div class="small muted" style="margin-top:8px">Rezagos importados en ${esc(mesLabel(window.TC_MES_SIG))}: ${M.sig.map(x => `${esc(x.n.nombre)} (${fdate(x.n.fecha_cargo)}, ${clp(pagado(x.n))})`).join(" · ")}</div>` : ""}</section>
+  <section class="card"><h3>Pagos TGR (finiquitos del MIDT)</h3><table>
+   <tr><th>Fecha</th><th>Línea de la cartola</th><th class="n">Pago</th><th>Finiquitos</th><th>Estado</th></tr>
+   ${tgr.map(c => { const fq = M.T.porCargo.get(c.id); return `<tr><td class="d">${fdate(c.fecha)}</td><td>${esc(c.desc)}</td><td class="n">${clp(c.monto)}</td>
+     <td>${fq ? fq.map(f => `${esc(f.nombre)} <span class="muted">${esc(f.rut)} · ${clp(f.monto)}</span>`).join("<br>") : '<span class="muted">—</span>'}</td><td>${fq ? '<span class="tag t-ok">Cuadra</span>' : `<span class="tag t-pend">${D.midt.length ? "Sin combinación" : "Falta MIDT"}</span>`}</td></tr>`; }).join("") || '<tr><td colspan="5" class="muted">Sin pagos TGR en la cartola.</td></tr>'}
+  </table><div class="small muted" style="margin-top:8px">El reporte del MIDT se importa en Archivos del mes &gt; Scotiabank cuenta corriente &gt; Pagos TGR. Queda guardado para todos los meses.</div></section>
+  ${prev.length ? `<section class="card"><h3>Previred</h3><table><tr><th>Fecha</th><th>Línea de la cartola</th><th class="n">Cargo</th></tr>${prev.map(c => `<tr><td class="d">${fdate(c.fecha)}</td><td>${esc(c.desc)}</td><td class="n">${clp(c.monto)}</td></tr>`).join("")}</table></section>` : ""}`;
+}
+const R_ACC = {ok: "El líquido del libro es igual a lo pagado en las nóminas de sueldo del mes.",
+  rezpag: "Una parte se pagó en una nómina de rezago del mes siguiente que trae este mes en su nombre.",
+  fintgr: "No tuvo pago en nómina: su finiquito del MIDT está dentro de un pago TGR calzado, y el último sueldo se pagó ahí.",
+  finpend: "Tiene finiquito en el MIDT, pero ningún pago TGR de la cartola lo incluye todavía. Revisa los pagos TGR del mes siguiente.",
+  desv: "Trabajó menos de 30 días y no tuvo pago en nómina: probablemente fue desvinculado. Importa el reporte del MIDT para confirmarlo.",
+  menor: "Se pagó menos que el líquido. Suele ser un ajuste hecho en Buk después de cerrar la nómina, que se paga como rezago a inicios del mes siguiente. Importa las nóminas de ese mes para cerrarlo.",
+  mayor: "Se pagó más que el líquido. Revisa si es un bono o un anticipo fuera del libro.",
+  sinpago: "Trabajó el mes completo y no tuvo pago en ninguna nómina.",
+  sobregiro: "Líquido cero con sobregiro: Buk descontará el saldo el mes siguiente.", cero: "Líquido cero y sin pagos.",
+  rj: "Beneficiaria de una retención judicial: no está en el libro. El total se compara contra la columna RETENCIÓN JUDICIAL.",
+  mesant: "Solo recibió pagos de una remuneración de otro mes: se concilian contra el libro de ese mes.",
+  fuera: "Recibió pagos por nómina de remuneraciones y no está en el libro de este mes."};
+const R_TAGTX = {antnd: "Recibió un anticipo que Buk no descontó del líquido: cobró el anticipo y el sueldo completo. El saldo queda en 1-1-04-01 Anticipos de sueldos hasta que Buk lo descuente.",
+  antsp: "El libro descuenta un anticipo mayor que el pagado por nómina. Revisa si se pagó por transferencia o en otro mes.",
+  mesant: "Recibió una remuneración de otro mes (rezago): se concilia contra el libro de ese mes.",
+  prest: "Recibió un préstamo de la empresa: va a préstamos al personal y debe aparecer después como cuota en el libro.",
+  otro: "Recibió un pago por nómina de remuneraciones que no es sueldo ni anticipo (bono, reliquidación). Buk suele descontarlo después como anticipo."};
+function openRemu(k) {
+  OPENR = k;
+  const w = remuModel().ws.find(x => x.k === k); if (!w) { OPENR = null; return closeDrawer(); }
+  const L = w.lib, dr = $("#drawer");
+  dr.innerHTML = `<button class="right" id="dClose">Cerrar</button><h3>${esc(w.nombre)} ${rTag(w)}</h3>
+  <div class="resumen"><div><div class="de">${esc(w.rut)}</div>${L ? `<div class="meta">Código ${esc(L.codigo)} · ${L.dias} días trabajados</div><div class="meta">Haberes ${clp(L.haberes)} · descuentos ${clp(L.descuentos)} · anticipo ${clp(L.anticipo)}${L.sobregiro ? " · sobregiro " + clp(L.sobregiro) : ""}${L.prestamos ? " · préstamos " + clp(L.prestamos) : ""}</div>` : '<div class="meta">No está en el libro de este mes</div>'}</div>
+   <div class="amt">${clp(w.libLiq)}<div class="meta">líquido libro</div></div></div>
+  <div class="calce ${w.dif === 0 ? "c-exacto" : w.dif < 0 ? "c-parcial" : "c-sobre"}" style="grid-template-columns:1fr 28px 1fr 1fr"><div><div class="l">Líquido libro</div><div class="v">${clp(w.libLiq)}</div></div><div class="op">−</div>
+   <div><div class="l">Pagado</div><div class="v">${clp(w.pag)}</div></div><div class="dif"><div class="l">Diferencia</div><div class="v">${clp(w.dif)}</div></div></div>
+  <p class="small">${R_ACC[w.st]}</p>${w.tags.map(t => `<p class="small">${R_TAGTX[t]}</p>`).join("")}
+  ${w.fin ? `<div class="sec"><b>Finiquito en el MIDT</b><div class="small">${esc(w.fin.nombre)} · término ${fdate(w.fin.fin)} · ratificación ${fdate(w.fin.ratificacion) || "—"} · ${esc(w.fin.causal)} · ${clp(w.fin.monto)}</div></div>` : ""}
+  <div class="sec"><b>Pagos por nómina a este RUT</b><table class="small"><tr><th>Nómina</th><th>Tipo</th><th>Fecha</th><th class="n">Monto</th></tr>
+   ${w.pagos.map(x => `<tr><td>${esc(x.n.nombre)}</td><td class="muted">${NOMCAT[x.cat]}</td><td class="d">${fdate(x.n.fecha_cargo)}</td><td class="n">${clp(x.p.monto)}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">Sin pagos en nóminas de remuneraciones</td></tr>'}</table></div>
+  <div class="sec"><b>Revisión</b><textarea id="rNota" rows="3" style="width:100%;margin-top:6px" placeholder="Comentario (opcional)">${esc(w.nota)}</textarea>
+   <div style="margin-top:8px;display:flex;gap:8px"><button class="pri" id="rRev">${w.rev ? "Quitar revisado" : "Marcar revisado"}</button><button id="rNotaOk">Guardar comentario</button></div></div>`;
+  dr.classList.add("open"); $("#veil").classList.add("on");
+  const guarda = rev => { const v = $("#rNota").value.trim(), m = {...(S.remu[k] || {})}; if (rev !== undefined) m.rev = rev; if (v) m.nota = v; else delete m.nota;
+    if (!m.rev && !m.nota) delete S.remu[k]; else S.remu[k] = m; _REMU = null; save(); };
+  $("#dClose").onclick = () => { OPENR = null; closeDrawer(); };
+  $("#rRev").onclick = () => { guarda(!w.rev); OPENR = null; listo(w.rev ? "Marca de revisado quitada" : "Marcado como revisado"); };
+  $("#rNotaOk").onclick = () => { guarda(); listo("Comentario guardado"); };
+}
+function exportRemu() {
+  const M = remuModel(), wb = XLSX.utils.book_new();
+  const add = (n, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{"": "Sin datos"}]), n);
+  add("Trabajadores", M.ws.map(w => ({RUT: w.rut, Nombre: w.nombre, Código: w.lib ? w.lib.codigo : "", Días: w.lib ? w.lib.dias : "", "Líquido libro": w.libLiq, "Pagado sueldo": w.tot.liq, "Rezago mes siguiente": w.tot.rez, Diferencia: w.dif,
+    "Anticipo libro": w.lib ? w.lib.anticipo : 0, "Anticipo pagado": w.tot.ant, "Otro mes": w.tot.otromes, Préstamo: w.tot.prest, "Otro pago": w.tot.otro, "Retención judicial": w.tot.rj,
+    Estado: RST[w.st][0], Marcas: w.tags.map(t => RTAG[t][0]).join(", "), Revisado: w.rev ? "Sí" : "", Comentario: w.nota})));
+  add("Pagos por nómina", M.ws.flatMap(w => w.pagos.map(x => ({RUT: w.rut, Nombre: w.nombre, Nómina: x.n.nombre, "Id nómina": x.n.id || x.n.archivo, Tipo: NOMCAT[x.cat], "Fecha cargo": x.n.fecha_cargo, Monto: x.p.monto}))));
+  XLSX.writeFile(wb, `Remuneraciones_${D.periodo}.xlsx`);
+}
+
 /* ---------- importadores ---------- */
 let IMPLOG = "";
 function bindImport() {
   const inp = $("#impFile"); if (!inp) return;
   const ACCEPT = {tc: ".pdf", clasificacion: ".xlsx,.xls", cartola: ".xlsx,.xls,.pdf", libro: ".xlsx,.xls,.csv", rendiciones: ".xlsx,.xls",
-    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv", params: ".xlsx,.xls", nominas: ".xls,.xlsx", midt: ".xlsx,.xls,.csv"};
+    pagos: ".pdf,.xlsx,.xls", movilidad: ".xlsx,.xls,.csv", mayor: ".xlsx,.xls", centros: ".xlsx,.xls,.csv", plan: ".xlsx,.xls,.csv", params: ".xlsx,.xls", nominas: ".xls,.xlsx", midt: ".xlsx,.xls,.csv", remu: ".xlsx,.xls"};
   document.querySelectorAll("[data-imp]").forEach(b => b.onclick = () => {
     const f = b.dataset.imp; inp.accept = ACCEPT[f.split(":")[0]]; inp.multiple = f === "tc" || f === "nominas" || f === "midt"; inp.value = "";
     inp.onchange = () => runImport(f, [...inp.files], f === "cartola" ? $("#impBanco").value : null);
@@ -1344,7 +1556,7 @@ function listo(msg) {
   render();
   const t = $("#toast"); t.textContent = "✓ " + msg; t.classList.add("on");
   clearTimeout(LISTO);
-  LISTO = setTimeout(() => { t.classList.remove("on"); OPEN = OPENP = OPENF = null; closeDrawer(); }, 2000);
+  LISTO = setTimeout(() => { t.classList.remove("on"); OPEN = OPENP = OPENF = OPENR = null; closeDrawer(); }, 2000);
 }
 /* ---------- Documentos (facturas del libro y rendiciones) con el cargo al que están vinculados ----------
    Un documento está conciliado si tiene cargo vinculado o si se marcó "sin tarjeta" (S.sinTC, p. ej. factura pagada por transferencia).
@@ -1510,6 +1722,11 @@ function bind() {
   if ($("#dSelNoTC")) $("#dSelNoTC").onclick = () => { const n = SELD.size;
     for (const ky of SELD) { const [k, i] = ky.split(":"), d = DOCK[k].lista()[+i]; if (d) S.sinTC[DOCK[k].key(d, +i)] = true; }
     SELD.clear(); save(); listo(n + (n > 1 ? " marcadas" : " marcada") + " como Sin tarjeta"); };
+  m.querySelectorAll("[data-rt]").forEach(b => b.onclick = () => { RT = b.dataset.rt; OPENR = null; render(); });
+  m.querySelectorAll("[data-rf]").forEach(b => b.onclick = () => { RF = b.dataset.rf || "todos"; RT = "trab"; OPENR = null; render(); });
+  m.querySelectorAll("[data-openr]").forEach(tr => tr.onclick = () => { OPEN = OPENP = OPENF = null; openRemu(tr.dataset.openr); });
+  if ($("#rQ")) $("#rQ").oninput = debounce(e => { RQ = e.target.value; render(); $("#rQ").focus(); const v = $("#rQ").value; $("#rQ").setSelectionRange(v.length, v.length); }, 250);
+  if ($("#rXls")) $("#rXls").onclick = exportRemu;
   m.querySelectorAll("[data-tgropen]").forEach(b => b.onclick = () => { TGROPEN = !TGROPEN; sessionStorage.setItem("gastosTCprod:tgropen", TGROPEN ? "1" : "0"); render(); });
   m.querySelectorAll("[data-quitarmidt]").forEach(b => b.onclick = () => { if (!confirm("¿Quitar los finiquitos del reporte " + b.dataset.quitarmidt + "? Afecta a todos los meses.")) return;
     IMPORTADORES.quitarMidt(b.dataset.quitarmidt); sessionStorage.setItem("gastosTCprod:vista", VIEW); location.reload(); });
@@ -1571,9 +1788,9 @@ function exportXlsx() {
   XLSX.writeFile(wb, `Respaldo_TC_${D.periodo}.xlsx`);
 }
 $("#navPagos").outerHTML = subsDe("pagos").map(k => `<a data-v="pagos" data-sub="${esc(k)}" class="sm">${esc(SUBS[k].t)} <span class="cnt" id="${subId(k)}"></span></a>`).join("");
-document.querySelectorAll("nav a").forEach(a => a.onclick = () => { VIEW = a.dataset.v; if (a.dataset.sub) SUB = a.dataset.sub; if (VIEW === "cargos") TAB = "all"; OPEN = OPENP = OPENF = null; SEL.clear(); render(); });
-$("#veil").onclick = () => { OPEN = OPENP = OPENF = null; closeDrawer(); };
-document.addEventListener("keydown", e => { if (e.key === "Escape") { OPEN = OPENP = OPENF = null; closeDrawer(); } });
+document.querySelectorAll("nav a").forEach(a => a.onclick = () => { VIEW = a.dataset.v; if (a.dataset.sub) SUB = a.dataset.sub; if (VIEW === "cargos") TAB = "all"; OPEN = OPENP = OPENF = OPENR = null; SEL.clear(); render(); });
+$("#veil").onclick = () => { OPEN = OPENP = OPENF = OPENR = null; closeDrawer(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") { OPEN = OPENP = OPENF = OPENR = null; closeDrawer(); } });
 IMPLOG = sessionStorage.getItem("gastosTCprod:implog") || ""; sessionStorage.removeItem("gastosTCprod:implog");
 VIEW = sessionStorage.getItem("gastosTCprod:vista") || "carga"; // la carga de datos es el primer paso del cierre (o vuelve a donde se importó)
 sessionStorage.removeItem("gastosTCprod:vista");
