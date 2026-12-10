@@ -45,8 +45,8 @@ Cómo cargar un mes
    o en la misma vista. Se cruza por RUT el SUELDO LÍQUIDO del libro contra las nóminas de remuneraciones (consulta-nomina con convenio
    de remuneraciones) y los pagos TGR del MIDT. Las nóminas se clasifican por su nombre: sueldo del mes, anticipo, retención judicial,
    préstamo, remuneración de otro mes (rezago) u otro pago (bono, reliquidación). Las nóminas importadas en el mes siguiente cuyo nombre
-   trae este mes cuentan como rezago. Estados: Calza, Pagado en rezago, Pagado en finiquito (TGR), Desvinculado sin MIDT, Pago menor o
-   mayor, Sin pago y Pagado sin estar en el libro; marcas: anticipo no descontado por Buk, anticipo descontado sin pago, préstamo y pago
+   trae este mes cuentan como rezago. Estados: Calza, Pagado en rezago, Pagado en finiquito (TGR), Desvinculado sin MIDT, Diferencia por
+   pagar (reliquidación que el libro ya reconoce y se paga el mes siguiente), Pago mayor, Sin pago y Pagado sin estar en el libro; marcas: anticipo no descontado por Buk, anticipo descontado sin pago, préstamo y pago
    fuera del libro. Cada trabajador se puede marcar como revisado con un comentario, y la vista se exporta a Excel.
    Traspasos entre cuentas propias (glosa con el RUT 76107191-2 o "TRANSF. A CTA.CTE") y pagos de Previred quedan
    conciliados solos: no llevan asiento ni contrapartida, solo un comentario opcional.

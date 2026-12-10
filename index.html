@@ -1217,7 +1217,7 @@ function nomCat(n, mes) {
 const NOMCAT = {liq: "Sueldo del mes", ant: "Anticipo", rj: "Retención judicial", prest: "Préstamo", otromes: "Remuneración de otro mes", otro: "Otro pago (bono, reliquidación)", rez: "Rezago pagado el mes siguiente"};
 const RST = {ok: ["Calza", "t-ok"], rezpag: ["Pagado en rezago", "t-ok"], fintgr: ["Pagado en finiquito (TGR)", "t-ok"], cero: ["Sin líquido", "t-mute"], sobregiro: ["Sobregiro", "t-mute"],
   rj: ["Retención judicial", "t-mute"], mesant: ["Rezago de otro mes", "t-mute"],
-  finpend: ["Finiquito sin pago TGR", "t-pend"], desv: ["Desvinculado · falta MIDT", "t-pend"], menor: ["Pago menor", "t-pend"], mayor: ["Pago mayor", "t-over"],
+  finpend: ["Finiquito sin pago TGR", "t-pend"], desv: ["Desvinculado · falta MIDT", "t-pend"], menor: ["Diferencia por pagar", "t-pend"], mayor: ["Pago mayor", "t-over"],
   sinpago: ["Sin pago", "t-bad"], fuera: ["Pagado sin estar en el libro", "t-bad"]};
 const RTAG = {antnd: ["Anticipo no descontado", "t-bad"], antsp: ["Anticipo descontado sin pago", "t-pend"], mesant: ["Rezago de otro mes", "t-mute"], prest: ["Préstamo empresa", "t-over"], otro: ["Pago fuera del libro", "t-over"]};
 const R_OKST = new Set(["ok", "rezpag", "fintgr", "cero", "sobregiro", "rj", "mesant"]);
@@ -1287,7 +1287,7 @@ function vRemuCuadra(M) {
     ["rezpag", "Pagados en parte con rezago del mes siguiente", '<span class="tag t-ok">Rezago pagado</span>'],
     ["finpend", "Con finiquito en el MIDT, pero sin pago TGR calzado", '<span class="tag t-pend">Revisar TGR</span>'],
     ["desv", "Desvinculados sin pago en nómina (último sueldo va en el finiquito)", '<span class="tag t-pend">Falta MIDT</span>'],
-    ["menor", "Pagados de menos: se espera rezago el mes siguiente", `<span class="tag t-pend">${D.nominas_sig.length ? "Sin rezago" : "Falta nóminas " + esc(mesLabel(window.TC_MES_SIG))}</span>`],
+    ["menor", "Diferencias por pagar: el libro ya reconoce el total (reliquidaciones); se pagan el mes siguiente", `<span class="tag t-pend">${D.nominas_sig.length ? "Sin rezago" : "Falta nóminas " + esc(mesLabel(window.TC_MES_SIG))}</span>`],
     ["mayor", "Pagados de más", '<span class="tag t-over">Revisar</span>'],
     ["sinpago", "Sin pago y sin finiquito", '<span class="tag t-bad">Revisar</span>']];
   let expl = 0, filas = "";
@@ -1322,7 +1322,7 @@ function vRemuCuadra(M) {
   </table></section>`;
 }
 function vRemuTrab(M) {
-  const F = [["pend", "Por revisar", w => w.pend], ["fin", "Finiquitos", w => ["fintgr", "finpend", "desv"].includes(w.st)], ["menor", "Pago menor o mayor", w => ["menor", "mayor", "rezpag", "sinpago"].includes(w.st)],
+  const F = [["pend", "Por revisar", w => w.pend], ["fin", "Finiquitos", w => ["fintgr", "finpend", "desv"].includes(w.st)], ["menor", "Por pagar o pago mayor", w => ["menor", "mayor", "rezpag", "sinpago"].includes(w.st)],
     ["antnd", "Anticipos", w => w.tags.includes("antnd") || w.tags.includes("antsp")], ["fuera", "Fuera del libro", w => w.st === "fuera" || w.tags.some(t => ["prest", "otro"].includes(t))],
     ["mesant", "Otro mes", w => w.st === "mesant" || w.tags.includes("mesant")], ["rj", "Retención judicial", w => w.st === "rj"], ["ok", "Calzan", w => w.st === "ok" && !w.tags.length], ["todos", "Todos", () => true]];
   const ALIAS = {fintgr: "fin", finpend: "fin", desv: "fin", rezpag: "menor", mayor: "menor", sinpago: "menor", prest: "fuera", otro: "fuera", sobregiro: "todos", cero: "todos"};
@@ -1361,7 +1361,7 @@ const R_ACC = {ok: "El líquido del libro es igual a lo pagado en las nóminas d
   fintgr: "No tuvo pago en nómina: su finiquito del MIDT está dentro de un pago TGR calzado, y el último sueldo se pagó ahí.",
   finpend: "Tiene finiquito en el MIDT, pero ningún pago TGR de la cartola lo incluye todavía. Revisa los pagos TGR del mes siguiente.",
   desv: "Trabajó menos de 30 días y no tuvo pago en nómina: probablemente fue desvinculado. Importa el reporte del MIDT para confirmarlo.",
-  menor: "Se pagó menos que el líquido. Suele ser un ajuste hecho en Buk después de cerrar la nómina, que se paga como rezago a inicios del mes siguiente. Importa las nóminas de ese mes para cerrarlo.",
+  menor: "Diferencia por pagar: el libro ya reconoce el líquido final, pero la nómina del mes pagó menos. Suele ser una reliquidación que se paga el mes siguiente y queda como líquido por pagar hasta entonces. Importa las nóminas de ese mes para cerrarla.",
   mayor: "Se pagó más que el líquido. Revisa si es un bono o un anticipo fuera del libro.",
   sinpago: "Trabajó el mes completo y no tuvo pago en ninguna nómina.",
   sobregiro: "Líquido cero con sobregiro: Buk descontará el saldo el mes siguiente.", cero: "Líquido cero y sin pagos.",
