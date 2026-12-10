@@ -370,13 +370,13 @@
   }
 
   /* ---------- libro de remuneraciones (Buk) ----------
-     Una fila por trabajador con RUT y SUELDO LÍQUIDO; también se usan ANTICIPO, SOBREGIRO, RETENCIÓN JUDICIAL, PRÉSTAMOS y DÍAS TRABAJADOS.
+     Una fila por trabajador con RUT y SUELDO LÍQUIDO; también se usan ANTICIPO, BONO VACACIONES PAGADO (bono de vacaciones adelantado en la nómina de anticipo), SOBREGIRO, RETENCIÓN JUDICIAL, PRÉSTAMOS y DÍAS TRABAJADOS.
      Arriba trae "Periodo: Noviembre 2026". */
   async function parseLibroRem(file) {
     const wb = await readBook(file), T = tableFrom(wb, ["RUT", "SUELDO LIQUIDO"]);
     if (!T) throw new Error(file.name + ': no parece un libro de remuneraciones de Buk (faltan las columnas "RUT" y "SUELDO LÍQUIDO")');
     const c = {rut: T.col("RUT"), cod: T.col("CODIGO"), ap: T.col("AP PATERNO"), am: T.col("AP MATERNO"), nom: T.col("NOMBRES"), dias: T.col("DIAS TRABAJADOS"),
-      liq: T.col("SUELDO LIQUIDO"), ant: T.col("ANTICIPO"), sob: T.col("SOBREGIRO"), rj: T.col("RETENCION JUDICIAL"), pre: T.col("PRESTAMOS/CREDITOS PERSONALES", "PRESTAMOS"),
+      liq: T.col("SUELDO LIQUIDO"), ant: T.col("ANTICIPO"), bvp: T.col("BONO VACACIONES PAGADO"), sob: T.col("SOBREGIRO"), rj: T.col("RETENCION JUDICIAL"), pre: T.col("PRESTAMOS/CREDITOS PERSONALES", "PRESTAMOS"),
       hab: T.col("TOTAL HABERES"), des: T.col("TOTAL DESCUENTOS")};
     const rows = [];
     for (const r of T.rows) {
@@ -384,7 +384,7 @@
       const rut = String(val(r, c.rut) ?? "").trim();
       if (!/^\d{1,2}\.?\d{3}\.?\d{3}-?[\dkK]$/.test(rut)) continue; // totales y filas vacías
       rows.push({rut, codigo: String(val(r, c.cod) ?? "").trim(), nombre: [val(r, c.ap), val(r, c.am)].filter(Boolean).join(" ") + (val(r, c.nom) ? ", " + val(r, c.nom) : ""),
-        dias: n(c.dias), liquido: n(c.liq), anticipo: n(c.ant), sobregiro: n(c.sob), retencion: n(c.rj), prestamos: n(c.pre), haberes: n(c.hab), descuentos: n(c.des)});
+        dias: n(c.dias), liquido: n(c.liq), anticipo: n(c.ant), bonovac: n(c.bvp), sobregiro: n(c.sob), retencion: n(c.rj), prestamos: n(c.pre), haberes: n(c.hab), descuentos: n(c.des)});
     }
     if (!rows.length) throw new Error(file.name + ": el libro de remuneraciones no trae trabajadores");
     let periodo = "";

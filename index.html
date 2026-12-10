@@ -1249,8 +1249,10 @@ function remuModel() {
     else w.st = w.pag < L.liquido ? "menor" : "mayor";
     if (w.st === "fintgr") w.dif = 0;
     w.tags = [];
-    if (L && t.ant > L.anticipo) w.tags.push("antnd");
-    if (L && t.ant < L.anticipo) w.tags.push("antsp");
+    // la nómina de anticipo también adelanta el bono de vacaciones: el libro lo descuenta como BONO VACACIONES PAGADO
+    w.antL = L ? L.anticipo + (L.bonovac || 0) : 0;
+    if (L && t.ant > w.antL) w.tags.push("antnd");
+    if (L && t.ant < w.antL) w.tags.push("antsp");
     if (L && t.otromes) w.tags.push("mesant");
     if (t.prest) w.tags.push("prest");
     if (t.otro) w.tags.push("otro");
@@ -1262,7 +1264,7 @@ function remuModel() {
   const s = f => ws.reduce((a, w) => a + f(w), 0);
   const tot = {
     lib: s(w => w.libLiq), liq: s(w => w.lib ? w.tot.liq : 0), rez: s(w => w.lib ? w.tot.rez : 0),
-    antL: D.remu.reduce((a, r) => a + r.anticipo, 0), antP: s(w => w.tot.ant), rjL: D.remu.reduce((a, r) => a + r.retencion, 0), rjP: s(w => w.tot.rj),
+    antL: D.remu.reduce((a, r) => a + r.anticipo + (r.bonovac || 0), 0), bvL: D.remu.reduce((a, r) => a + (r.bonovac || 0), 0), antP: s(w => w.tot.ant), rjL: D.remu.reduce((a, r) => a + r.retencion, 0), rjP: s(w => w.tot.rj),
     otromes: s(w => w.tot.otromes), prest: s(w => w.tot.prest), otro: s(w => w.tot.otro),
     porSt: st => ws.filter(w => w.st === st), sumDif: st => ws.filter(w => w.st === st).reduce((a, w) => a + (w.libLiq - w.pag), 0)
   };
@@ -1310,7 +1312,7 @@ function vRemuCuadra(M) {
   </table></section>
   <section class="card"><h3>Otros pagos de personal del mes</h3><table>
    <tr><th>Concepto</th><th class="n">Libro</th><th class="n">Banco</th><th class="n">Diferencia</th><th>Lectura</th></tr>
-   <tr class="click" data-rf="antnd"><td>Anticipos</td><td class="n">${clp(t.antL)}</td><td class="n">${clp(t.antP)}</td><td class="n">${clp(t.antP - t.antL)}</td>
+   <tr class="click" data-rf="antnd"><td>Anticipos${t.bvL ? `<div class="muted small">incluye ${clp(t.bvL)} de bono de vacaciones adelantado</div>` : ""}</td><td class="n">${clp(t.antL)}</td><td class="n">${clp(t.antP)}</td><td class="n">${clp(t.antP - t.antL)}</td>
     <td>${t.antP === t.antL ? '<span class="tag t-ok">Calza</span>' : ""}${M.ws.filter(w => w.tags.includes("antnd")).length ? `<span class="tag t-bad">${M.ws.filter(w => w.tags.includes("antnd")).length} no descontados por Buk (quedan en 1-1-04-01)</span>` : ""}${M.ws.filter(w => w.tags.includes("antsp")).length ? `<span class="tag t-pend">${M.ws.filter(w => w.tags.includes("antsp")).length} descontados sin pago</span>` : ""}</td></tr>
    <tr class="click" data-rf="rj"><td>Retención judicial</td><td class="n">${clp(t.rjL)}</td><td class="n">${clp(t.rjP)}</td><td class="n">${clp(t.rjP - t.rjL)}</td><td>${t.rjP === t.rjL ? '<span class="tag t-ok">Calza</span>' : '<span class="tag t-pend">Revisar</span>'}</td></tr>
    ${t.otromes ? `<tr class="click" data-rf="mesant"><td>Remuneraciones de otro mes pagadas en ${esc(D.periodo_label)}</td><td class="n">—</td><td class="n">${clp(t.otromes)}</td><td class="n">${clp(t.otromes)}</td><td><span class="tag t-mute">Se concilian contra el libro de ese mes</span></td></tr>` : ""}
@@ -1334,7 +1336,7 @@ function vRemuTrab(M) {
   <section class="card" style="padding:0"><table><tr><th>Trabajador</th><th class="n">Días</th><th class="n">Líquido libro</th><th class="n">Pagado</th><th class="n">Diferencia</th><th class="n">Anticipo libro / banco</th><th>Estado</th></tr>
   ${rows.map(w => `<tr class="click" data-openr="${esc(w.k)}"><td><b>${esc(w.nombre)}</b><div class="muted small">${esc(w.rut)}${w.lib ? "" : " · no está en el libro"}</div></td><td class="n">${w.lib ? w.lib.dias : ""}</td>
     <td class="n">${clp(w.libLiq)}</td><td class="n">${clp(w.pag || w.tot.rj)}</td><td class="n" data-sort="${w.dif}">${w.st === "rj" || w.st === "mesant" ? "" : `<span class="${w.dif ? "warn" : ""}">${clp(w.dif)}</span>`}</td>
-    <td class="n">${w.lib && (w.lib.anticipo || w.tot.ant) ? clp(w.lib.anticipo) + " / " + clp(w.tot.ant) : ""}</td><td>${rTag(w)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Nada en esta pestaña.</td></tr>`}
+    <td class="n">${w.lib && (w.antL || w.tot.ant) ? clp(w.antL) + " / " + clp(w.tot.ant) : ""}</td><td>${rTag(w)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Nada en esta pestaña.</td></tr>`}
   </table></section>`;
 }
 function vRemuBanco(M) {
@@ -1368,8 +1370,8 @@ const R_ACC = {ok: "El líquido del libro es igual a lo pagado en las nóminas d
   rj: "Beneficiaria de una retención judicial: no está en el libro. El total se compara contra la columna RETENCIÓN JUDICIAL.",
   mesant: "Solo recibió pagos de una remuneración de otro mes: se concilian contra el libro de ese mes.",
   fuera: "Recibió pagos por nómina de remuneraciones y no está en el libro de este mes."};
-const R_TAGTX = {antnd: "Recibió un anticipo que Buk no descontó del líquido: cobró el anticipo y el sueldo completo. El saldo queda en 1-1-04-01 Anticipos de sueldos hasta que Buk lo descuente.",
-  antsp: "El libro descuenta un anticipo mayor que el pagado por nómina. Revisa si se pagó por transferencia o en otro mes.",
+const R_TAGTX = {antnd: "Recibió por la nómina de anticipo más de lo que el libro descuenta como ANTICIPO y BONO VACACIONES PAGADO: cobró el adelanto y el sueldo completo. El saldo queda en 1-1-04-01 Anticipos de sueldos hasta que Buk lo descuente.",
+  antsp: "El libro descuenta (ANTICIPO y BONO VACACIONES PAGADO) más de lo pagado en la nómina de anticipo. Revisa si se pagó por transferencia o en otro mes.",
   mesant: "Recibió una remuneración de otro mes (rezago): se concilia contra el libro de ese mes.",
   prest: "Recibió un préstamo de la empresa: va a préstamos al personal y debe aparecer después como cuota en el libro.",
   otro: "Recibió un pago por nómina de remuneraciones que no es sueldo ni anticipo (bono, reliquidación). Buk suele descontarlo después como anticipo."};
@@ -1378,7 +1380,7 @@ function openRemu(k) {
   const w = remuModel().ws.find(x => x.k === k); if (!w) { OPENR = null; return closeDrawer(); }
   const L = w.lib, dr = $("#drawer");
   dr.innerHTML = `<button class="right" id="dClose">Cerrar</button><h3>${esc(w.nombre)} ${rTag(w)}</h3>
-  <div class="resumen"><div><div class="de">${esc(w.rut)}</div>${L ? `<div class="meta">Código ${esc(L.codigo)} · ${L.dias} días trabajados</div><div class="meta">Haberes ${clp(L.haberes)} · descuentos ${clp(L.descuentos)} · anticipo ${clp(L.anticipo)}${L.sobregiro ? " · sobregiro " + clp(L.sobregiro) : ""}${L.prestamos ? " · préstamos " + clp(L.prestamos) : ""}</div>` : '<div class="meta">No está en el libro de este mes</div>'}</div>
+  <div class="resumen"><div><div class="de">${esc(w.rut)}</div>${L ? `<div class="meta">Código ${esc(L.codigo)} · ${L.dias} días trabajados</div><div class="meta">Haberes ${clp(L.haberes)} · descuentos ${clp(L.descuentos)} · anticipo ${clp(L.anticipo)}${L.bonovac ? " · bono vacaciones pagado " + clp(L.bonovac) : ""}${L.sobregiro ? " · sobregiro " + clp(L.sobregiro) : ""}${L.prestamos ? " · préstamos " + clp(L.prestamos) : ""}</div>` : '<div class="meta">No está en el libro de este mes</div>'}</div>
    <div class="amt">${clp(w.libLiq)}<div class="meta">líquido libro</div></div></div>
   <div class="calce ${w.dif === 0 ? "c-exacto" : w.dif < 0 ? "c-parcial" : "c-sobre"}" style="grid-template-columns:1fr 28px 1fr 1fr"><div><div class="l">Líquido libro</div><div class="v">${clp(w.libLiq)}</div></div><div class="op">−</div>
    <div><div class="l">Pagado</div><div class="v">${clp(w.pag)}</div></div><div class="dif"><div class="l">Diferencia</div><div class="v">${clp(w.dif)}</div></div></div>
@@ -1399,7 +1401,7 @@ function exportRemu() {
   const M = remuModel(), wb = XLSX.utils.book_new();
   const add = (n, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{"": "Sin datos"}]), n);
   add("Trabajadores", M.ws.map(w => ({RUT: w.rut, Nombre: w.nombre, Código: w.lib ? w.lib.codigo : "", Días: w.lib ? w.lib.dias : "", "Líquido libro": w.libLiq, "Pagado sueldo": w.tot.liq, "Rezago mes siguiente": w.tot.rez, Diferencia: w.dif,
-    "Anticipo libro": w.lib ? w.lib.anticipo : 0, "Anticipo pagado": w.tot.ant, "Otro mes": w.tot.otromes, Préstamo: w.tot.prest, "Otro pago": w.tot.otro, "Retención judicial": w.tot.rj,
+    "Anticipo libro": w.lib ? w.lib.anticipo : 0, "Bono vacaciones pagado": w.lib ? w.lib.bonovac || 0 : 0, "Anticipo pagado": w.tot.ant, "Otro mes": w.tot.otromes, Préstamo: w.tot.prest, "Otro pago": w.tot.otro, "Retención judicial": w.tot.rj,
     Estado: RST[w.st][0], Marcas: w.tags.map(t => RTAG[t][0]).join(", "), Revisado: w.rev ? "Sí" : "", Comentario: w.nota})));
   add("Pagos por nómina", M.ws.flatMap(w => w.pagos.map(x => ({RUT: w.rut, Nombre: w.nombre, Nómina: x.n.nombre, "Id nómina": x.n.id || x.n.archivo, Tipo: NOMCAT[x.cat], "Fecha cargo": x.n.fecha_cargo, Monto: x.p.monto}))));
   XLSX.writeFile(wb, `Remuneraciones_${D.periodo}.xlsx`);
