@@ -224,8 +224,9 @@ nav a,button,tr.click td{transition:background-color .12s,opacity .12s}
   <div id="navPagos"></div>
   <a data-v="remu" class="par">Remuneraciones <span class="cnt" id="c-remu"></span></a>
   <div class="grp">3 · Cierre</div>
-  <a data-v="concil">Conciliación por cuenta <span class="cnt" id="c-concil"></span></a>
-  <a data-v="export">Exportar</a>
+  <a data-v="export" class="par">Exportar</a>
+  <a data-v="export" class="sm">Gastos</a>
+  <a data-v="exportremu" class="sm">Remuneraciones</a>
   <div class="grp">Configuración</div>
   <a data-v="catalogos">Plan de cuentas y centros de costo</a>
   <a data-v="config">Tarjetas y reglas</a>
@@ -714,13 +715,13 @@ function counts() {
   const pp = ppTC + subsDe("pagos").reduce((a, k) => a + pg(k), 0);
   const cm = concilModel().filter(x => Math.abs(x.dif) >= 1).length;
   const set = (id, n) => { const e = $(id); e.textContent = n; e.classList.toggle("zero", !n); };
-  set("#c-cargos", pend); for (const k of Object.keys(SUBS)) set("#" + subId(k), pd(k) + (k === "tc" ? ppTC : 0)); set("#c-carga", cargaFaltan()); set("#c-pagos", pp); set("#c-concil", cm); set("#c-remu", D.remu.length ? remuModel().ws.filter(w => w.pend).length : 0);
+  set("#c-cargos", pend); for (const k of Object.keys(SUBS)) set("#" + subId(k), pd(k) + (k === "tc" ? ppTC : 0)); set("#c-carga", cargaFaltan()); set("#c-pagos", pp); set("#c-remu", D.remu.length ? remuModel().ws.filter(w => w.pend).length : 0);
 }
 function render() {
   if (SUBS[SUB] && SUBS[SUB].v !== VIEW && (VIEW === "cargos" || VIEW === "pagos")) SUB = subsDe(VIEW)[0];
   recompute(); counts();
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.v === VIEW && (a.dataset.sub === undefined || !a.dataset.sub || a.dataset.sub === SUB)));
-  $("#main").innerHTML = ({resumen: vResumen, carga: vCarga, cargos: vCargos, pagos: vPagos, concil: vConcil, export: vExport, config: vConfig, catalogos: vCatalogos, remu: vRemu})[VIEW]();
+  $("#main").innerHTML = ({resumen: vResumen, carga: vCarga, cargos: vCargos, pagos: vPagos, concil: vConcil, export: vExport, config: vConfig, catalogos: vCatalogos, remu: vRemu, exportremu: vExportRemu})[VIEW]();
   bind();
   if (OPEN) openDrawer(OPEN); else if (OPENP) openPago(OPENP); else if (OPENF !== null) openDoc(OPENF); else if (OPENR && VIEW === "remu") openRemu(OPENR); else closeDrawer();
 }
@@ -888,7 +889,7 @@ function vExport() {
   const L = asiento();
   const td = L.reduce((a, l) => a + Math.round(l.debe), 0), th = L.reduce((a, l) => a + Math.round(l.haber), 0);
   const pend = [...RES.values()].filter(r => r.status === "pend");
-  let h = `<h2>Exportar</h2><p class="sub">Asiento del EC en formato de importación Softland (mismo layout de 38 columnas que el archivo de cuentas por cobrar) y respaldo en Excel para Mazars.</p>`;
+  let h = `<h2>Exportar · Gastos con tarjeta</h2><p class="sub">Asiento del EC en formato de importación Softland (mismo layout de 38 columnas que el archivo de cuentas por cobrar) y respaldo en Excel para Mazars.</p>`;
   if (pend.length) h += `<div class="note">Hay ${pend.length} cargos pendientes por ${clp(pend.reduce((a, r) => a + r.amt, 0))}. Quedan fuera del asiento y el Haber de cada tarjeta incluye solo lo resuelto.</div>`;
   h += `<div class="kpis"><div class="kpi"><div class="l">Líneas</div><div class="v">${L.length}</div></div><div class="kpi"><div class="l">Total Debe</div><div class="v">${clp(td)}</div></div><div class="kpi"><div class="l">Total Haber</div><div class="v">${clp(th)}</div></div>
    <div class="kpi"><div class="l">Cuadratura</div><div class="v ${td === th ? "ok" : "bad"}">${td === th ? "Cuadra" : clp(td - th)}</div></div></div>
@@ -1285,17 +1286,16 @@ function vRemu() {
 }
 function vRemuCuadra(M) {
   const t = M.tot, ws = M.ws.filter(w => w.lib), fila = (txt, st, n, m, tag, go) => `<tr ${go ? `class="click" data-rf="${go}"` : ""}><td style="padding-left:32px">${txt}</td><td class="n">${n}</td><td class="n">${clp(-m)}</td><td>${tag}</td></tr>`;
-  const grupos = [["fintgr", "Pagados dentro del finiquito (pago TGR calzado con el MIDT)", '<span class="tag t-ok">Calza con TGR</span>'],
+  const C = remuCuadra(M), grupos = [["fintgr", "Pagados dentro del finiquito (pago TGR calzado con el MIDT)", '<span class="tag t-ok">Calza con TGR</span>'],
     ["rezpag", "Pagados en parte con rezago del mes siguiente", '<span class="tag t-ok">Rezago pagado</span>'],
     ["finpend", "Con finiquito en el MIDT, pero sin pago TGR calzado", '<span class="tag t-pend">Revisar TGR</span>'],
     ["desv", "Desvinculados sin pago en nómina (último sueldo va en el finiquito)", '<span class="tag t-pend">Falta MIDT</span>'],
     ["menor", "Diferencias por pagar: el libro ya reconoce el total (reliquidaciones); se pagan el mes siguiente", `<span class="tag t-pend">${D.nominas_sig.length ? "Sin rezago" : "Falta nóminas " + esc(mesLabel(window.TC_MES_SIG))}</span>`],
     ["mayor", "Pagados de más", '<span class="tag t-over">Revisar</span>'],
     ["sinpago", "Sin pago y sin finiquito", '<span class="tag t-bad">Revisar</span>']];
-  let expl = 0, filas = "";
-  for (const [st, txt, tag] of grupos) { const g = t.porSt(st); if (!g.length) continue; const m = g.reduce((a, w) => a + (w.libLiq - w.pag) + (st === "rezpag" ? w.tot.rez : 0), 0);
-    expl += m; filas += fila(txt, st, g.length, m, tag, st); }
-  const sinExpl = t.lib - t.liq - expl;
+  let filas = "";
+  for (const [st, txt, tag] of grupos) { const l = C.lineas.find(x => x.st === st); if (l) filas += fila(txt, st, l.n, l.m, tag, st); }
+  const sinExpl = C.sinExpl;
   const tgr = M.T.pagos, tgrOk = M.T.porCargo.size, prev = CHARGES.filter(c => c.src === "cartola" && PREVIRED_RX.test(c.desc));
   const fuera = t.porSt("fuera");
   return `<div class="kpis">
@@ -1322,6 +1322,15 @@ function vRemuCuadra(M) {
    <tr class="click" data-rt="banco"><td>Finiquitos pagados vía TGR</td><td class="n">MIDT</td><td class="n">${clp(tgr.reduce((a, c) => a + c.monto, 0))}</td><td></td><td>${!tgr.length ? '<span class="tag t-mute">Sin pagos TGR</span>' : tgrOk === tgr.length ? '<span class="tag t-ok">Todos con finiquitos</span>' : `<span class="tag t-pend">${tgr.length - tgrOk} de ${tgr.length} sin finiquitos${D.midt.length ? "" : " (falta MIDT)"}</span>`}</td></tr>
    ${prev.length ? `<tr><td>Cotizaciones Previred (período anterior)</td><td class="n">—</td><td class="n">${clp(prev.reduce((a, c) => a + c.monto, 0))}</td><td></td><td><span class="tag t-mute">Las de ${esc(D.periodo_label)} se pagan el mes siguiente</span></td></tr>` : ""}
   </table></section>`;
+}
+// líneas de la cuadratura líquido libro → pagado, por estado (las usan la vista y el exportador)
+const R_CUADRA = {fintgr: "Pagados dentro del finiquito (pago TGR calzado con el MIDT)", rezpag: "Pagados en parte con rezago del mes siguiente", finpend: "Con finiquito en el MIDT, pero sin pago TGR calzado",
+  desv: "Desvinculados sin pago en nómina (último sueldo va en el finiquito)", menor: "Diferencias por pagar (reliquidaciones que el libro ya reconoce, se pagan el mes siguiente)", mayor: "Pagados de más", sinpago: "Sin pago y sin finiquito"};
+function remuCuadra(M) {
+  const t = M.tot, lineas = [];
+  for (const st of Object.keys(R_CUADRA)) { const g = t.porSt(st); if (!g.length) continue;
+    lineas.push({st, txt: R_CUADRA[st], n: g.length, m: g.reduce((a, w) => a + (w.libLiq - w.pag) + (st === "rezpag" ? w.tot.rez : 0), 0)}); }
+  return {lineas, sinExpl: t.lib - t.liq - lineas.reduce((a, l) => a + l.m, 0)};
 }
 function vRemuTrab(M) {
   const F = [["pend", "Por revisar", w => w.pend], ["fin", "Finiquitos", w => ["fintgr", "finpend", "desv"].includes(w.st)], ["menor", "Por pagar o pago mayor", w => ["menor", "mayor", "rezpag", "sinpago"].includes(w.st)],
@@ -1398,13 +1407,45 @@ function openRemu(k) {
   $("#rNotaOk").onclick = () => { guarda(); listo("Comentario guardado"); };
 }
 function exportRemu() {
-  const M = remuModel(), wb = XLSX.utils.book_new();
-  const add = (n, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{"": "Sin datos"}]), n);
+  const M = remuModel(), t = M.tot, C = remuCuadra(M), wb = XLSX.utils.book_new();
+  const add = (n, rows, cols) => { const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{"": "Sin datos"}]); if (cols) ws["!cols"] = cols.map(w => ({wch: w})); XLSX.utils.book_append_sheet(wb, ws, n); };
+  const tgr = M.T.pagos, prev = CHARGES.filter(c => c.src === "cartola" && PREVIRED_RX.test(c.desc)), fuera = t.porSt("fuera");
+  const res = [{Concepto: "Líquido a pagar según libro", Trabajadores: M.ws.filter(w => w.libLiq).length, Monto: t.lib, Estado: ""},
+    {Concepto: "Pagado en nóminas de sueldo del mes", Trabajadores: M.ws.filter(w => w.lib && w.tot.liq).length, Monto: -t.liq, Estado: "Nóminas"},
+    ...C.lineas.map(l => ({Concepto: l.txt, Trabajadores: l.n, Monto: -l.m, Estado: RST[l.st][0]})),
+    {Concepto: "Diferencia sin explicar", Trabajadores: "", Monto: C.sinExpl, Estado: Math.abs(C.sinExpl) < 1 ? "Cuadra" : "Revisar"},
+    {},
+    {Concepto: "OTROS PAGOS DE PERSONAL", Trabajadores: "Libro", Monto: "Banco", Estado: "Diferencia"},
+    {Concepto: "Anticipos (incluye bono de vacaciones adelantado " + t.bvL + ")", Trabajadores: t.antL, Monto: t.antP, Estado: t.antP - t.antL},
+    {Concepto: "Retención judicial", Trabajadores: t.rjL, Monto: t.rjP, Estado: t.rjP - t.rjL},
+    {Concepto: "Remuneraciones de otro mes", Trabajadores: "", Monto: t.otromes, Estado: t.otromes},
+    {Concepto: "Préstamos de la empresa", Trabajadores: "", Monto: t.prest, Estado: t.prest},
+    {Concepto: "Otros pagos por nómina de remuneraciones", Trabajadores: "", Monto: t.otro, Estado: t.otro},
+    {Concepto: "Pagos a RUT fuera del libro (" + fuera.length + ")", Trabajadores: "", Monto: fuera.reduce((a, w) => a + w.pag + w.tot.ant + w.tot.prest + w.tot.otro, 0), Estado: ""},
+    {Concepto: "Finiquitos vía TGR (" + M.T.porCargo.size + " de " + tgr.length + " con finiquitos del MIDT)", Trabajadores: "", Monto: tgr.reduce((a, c) => a + c.monto, 0), Estado: ""},
+    {Concepto: "Cotizaciones Previred (período anterior)", Trabajadores: "", Monto: prev.reduce((a, c) => a + c.monto, 0), Estado: ""}];
+  add("Cuadratura", [{Concepto: "Conciliación de remuneraciones " + D.periodo_label, Trabajadores: "", Monto: "", Estado: ""}, ...res], [70, 14, 16, 20]);
   add("Trabajadores", M.ws.map(w => ({RUT: w.rut, Nombre: w.nombre, Código: w.lib ? w.lib.codigo : "", Días: w.lib ? w.lib.dias : "", "Líquido libro": w.libLiq, "Pagado sueldo": w.tot.liq, "Rezago mes siguiente": w.tot.rez, Diferencia: w.dif,
     "Anticipo libro": w.lib ? w.lib.anticipo : 0, "Bono vacaciones pagado": w.lib ? w.lib.bonovac || 0 : 0, "Anticipo pagado": w.tot.ant, "Otro mes": w.tot.otromes, Préstamo: w.tot.prest, "Otro pago": w.tot.otro, "Retención judicial": w.tot.rj,
-    Estado: RST[w.st][0], Marcas: w.tags.map(t => RTAG[t][0]).join(", "), Revisado: w.rev ? "Sí" : "", Comentario: w.nota})));
-  add("Pagos por nómina", M.ws.flatMap(w => w.pagos.map(x => ({RUT: w.rut, Nombre: w.nombre, Nómina: x.n.nombre, "Id nómina": x.n.id || x.n.archivo, Tipo: NOMCAT[x.cat], "Fecha cargo": x.n.fecha_cargo, Monto: x.p.monto}))));
-  XLSX.writeFile(wb, `Remuneraciones_${D.periodo}.xlsx`);
+    "Finiquito MIDT": w.fin ? w.fin.monto : "", Estado: RST[w.st][0], Marcas: w.tags.map(x => RTAG[x][0]).join(", "), Revisado: w.rev ? "Sí" : "", Comentario: w.nota})),
+    [14, 36, 8, 6, 14, 14, 14, 12, 12, 12, 12, 12, 12, 12, 12, 14, 26, 30, 9, 40]);
+  add("Pendientes", M.ws.filter(w => w.pend).map(w => ({RUT: w.rut, Nombre: w.nombre, "Líquido libro": w.libLiq, Pagado: w.pag, Diferencia: w.dif, Estado: RST[w.st][0], Marcas: w.tags.map(x => RTAG[x][0]).join(", "), Comentario: w.nota})), [14, 36, 14, 14, 12, 26, 30, 40]);
+  add("Pagos por nómina", M.ws.flatMap(w => w.pagos.map(x => ({RUT: w.rut, Nombre: w.nombre, Nómina: x.n.nombre, "Id nómina": x.n.id || x.n.archivo, Tipo: NOMCAT[x.cat], "Fecha cargo": x.n.fecha_cargo, Monto: x.p.monto}))), [14, 36, 36, 24, 28, 12, 14]);
+  const MM = masivosModel();
+  add("Cartola y nóminas", MM.cartola.filter(x => x.tipo === "Remuneraciones").map(x => { const c = x.nom && M.noms.find(y => y.n === x.nom);
+    return {Fecha: x.fecha, "Línea cartola": x.desc, Cargo: x.monto, Nómina: x.nom ? x.nom.nombre : "", Tipo: c ? NOMCAT[c.cat] : "", Pagos: x.nom ? x.nom.pagos.length : "", "Total nómina": x.nom ? pagado(x.nom) : "", Estado: x.estado === "ok" ? "Cuadra" : x.estado === "dif" ? "Diferencia" : "Falta nómina"}; }), [12, 34, 14, 36, 28, 8, 14, 14]);
+  add("Pagos TGR", tgr.flatMap(c => { const fq = M.T.porCargo.get(c.id);
+    return fq ? fq.map(f => ({Fecha: c.fecha, "Línea cartola": c.desc, Pago: c.monto, "RUT trabajador": f.rut, Nombre: f.nombre, "Término": f.fin, "Ratificación": f.ratificacion, Finiquito: f.monto, Estado: "Cuadra"}))
+      : [{Fecha: c.fecha, "Línea cartola": c.desc, Pago: c.monto, "RUT trabajador": "", Nombre: "", "Término": "", "Ratificación": "", Finiquito: "", Estado: D.midt.length ? "Sin combinación" : "Falta MIDT"}]; }), [12, 28, 14, 14, 36, 12, 12, 14, 16]);
+  XLSX.writeFile(wb, `Conciliacion_Remuneraciones_${D.periodo}.xlsx`);
+}
+function vExportRemu() {
+  let h = `<h2>Exportar · Remuneraciones</h2><p class="sub">Conciliación de remuneraciones de ${esc(D.periodo_label)} en Excel: cuadratura del líquido, detalle por trabajador, pendientes, pagos por nómina, cartola y pagos TGR.</p>`;
+  if (!D.remu.length) return h + `<div class="note">Primero importa el Libro de Remuneraciones de Buk en Remuneraciones. <button class="sm" data-go="remu">Ir a Remuneraciones</button></div>`;
+  const M = remuModel(), C = remuCuadra(M), t = M.tot;
+  return h + `<div class="kpis"><div class="kpi"><div class="l">Líquido según libro</div><div class="v">${clp(t.lib)}</div></div><div class="kpi"><div class="l">Pagado en nóminas de sueldo</div><div class="v">${clp(t.liq)}</div></div>
+   <div class="kpi"><div class="l">Diferencia sin explicar</div><div class="v ${Math.abs(C.sinExpl) < 1 ? "ok" : "bad"}">${clp(C.sinExpl)}</div></div><div class="kpi"><div class="l">Por revisar</div><div class="v ${M.ws.some(w => w.pend) ? "warn" : "ok"}">${M.ws.filter(w => w.pend).length}</div></div></div>
+   <div class="toolbar"><button class="pri" id="rXls">Descargar conciliación (Excel)</button><span class="small muted">Hojas: Cuadratura, Trabajadores, Pendientes, Pagos por nómina, Cartola y nóminas, Pagos TGR.</span></div>`;
 }
 
 /* ---------- importadores ---------- */
