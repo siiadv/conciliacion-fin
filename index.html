@@ -761,6 +761,15 @@ function ccInfo(cc) {
   if (!m) return null;
   return {area: C[m[1] + "-000"] || "Área " + m[1], grupo: C[cc] || "Grupo " + m[2]};
 }
+/* centros de costo para las listas: por área (nombre) y, dentro de cada área, primero los grupos más usados al clasificar
+   (Representation Costs Gifts, IT cost, Other Office expenses) y después el resto por nombre */
+const CC_PRIMERO = [/REPRESENTATION/, /^IT\b|\bIT COST/, /OTHER OFFICE/];
+function ccOrdenados() {
+  const rango = g => { const n = norm(g), i = CC_PRIMERO.findIndex(rx => rx.test(n)); return i < 0 ? CC_PRIMERO.length : i; };
+  return Object.entries(D.centros_costo || {}).filter(([k]) => /^\d\d-\d{3}$/.test(k) && !k.endsWith("-000")).map(([k, v]) => ({k, v, i: ccInfo(k)}))
+    .sort((a, b) => a.i.area.localeCompare(b.i.area, "es") || a.k.slice(0, 2).localeCompare(b.k.slice(0, 2)) || rango(a.v) - rango(b.v) || String(a.v).localeCompare(String(b.v), "es") || a.k.localeCompare(b.k))
+    .map(({k, v}) => [k, v]);
+}
 function cuentaHtml(l, corto) {
   const cc = ccInfo(l.cc), desc = D.plan_cuentas[l.cuenta] || "";
   return `<div><b style="font-weight:500">${esc(l.cuenta)}</b> ${esc(desc)}</div>` +
@@ -1860,7 +1869,7 @@ VIEW = sessionStorage.getItem("gastosTCprod:vista") || "carga"; // la carga de d
 sessionStorage.removeItem("gastosTCprod:vista");
 for (const k of D.cards) if (!S.cfg.cards[k.id]) S.cfg.cards[k.id] = {aux: "", rate: k.moneda === "USD" ? impliedRate(k) : 1, numDoc: (k.last4 || "") + D.periodo.slice(2, 4) + D.periodo.slice(5, 7)};
 $("#per").textContent = D.periodo_label;
-document.body.insertAdjacentHTML("beforeend", `<datalist id="dlCtas">${Object.entries(D.plan_cuentas).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</datalist><datalist id="dlCc">${Object.entries(D.centros_costo).filter(([k]) => !k.endsWith("-000")).map(([k, v]) => `<option value="${k}">${esc((ccInfo(k) || {}).area || "")} · ${esc(v)}</option>`).join("")}</datalist>`);
+document.body.insertAdjacentHTML("beforeend", `<datalist id="dlCtas">${Object.entries(D.plan_cuentas).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</datalist><datalist id="dlCc">${ccOrdenados().map(([k, v]) => `<option value="${k}">${esc((ccInfo(k) || {}).area || "")} · ${esc(v)}</option>`).join("")}</datalist>`);
 /* ---------- orden por columna en todas las tablas: clic en el encabezado alterna normal → ascendente → descendente ----------
    Montos y fechas se ordenan como número y fecha. El orden se recuerda por tabla (vista + encabezados) y se vuelve a aplicar al redibujar.
    Filas de detalle (con colspan) acompañan a la fila anterior; las del final (totales) quedan al final. */
