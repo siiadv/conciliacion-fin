@@ -267,6 +267,7 @@
         const cargo = val(r, c.cargo); const f = val(r, c.f);
         if (typeof cargo !== "number" || !cargo || !f) continue;
         if (typeof f === "number" && (f < 30000 || f > 80000)) continue; // filas de totales
+        if (typeof f === "string" && !/^\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}/.test(f.trim())) continue; // detalle de nóminas Scotiabank (RUT del beneficiario en la columna fecha)
         rows.push({fecha: dmy(f), desc: String(val(r, c.d) ?? ""), doc: val(r, c.doc), monto: Math.abs(cargo), id_rend: val(r, c.idr), bu: val(r, c.bu), glosa: val(r, c.gl),
           cuenta: val(r, c.cta), cuenta_desc: hdrIdx >= 0 ? val(r, hdrIdx) : null, cc: val(r, c.cc)});
       }
