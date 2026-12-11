@@ -146,6 +146,9 @@ button:disabled{opacity:.5;cursor:default}
 .flag{font-size:12px;color:#b45309;margin-top:4px}
 .bulk{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 14px;border-radius:12px;display:none;gap:8px;align-items:center;z-index:8;box-shadow:var(--sh-lg);font-family:var(--inter)}
 .bulk.on{display:flex}
+.selsum{display:flex;gap:12px;align-items:center;background:var(--accent-soft);border:1px solid #bfdbfe;color:#1e3a8a;border-radius:8px;padding:8px 12px;margin:0 0 10px;font-size:13px;font-family:var(--inter)}
+.selsum b{color:var(--ink);font-variant-numeric:tabular-nums}
+.selsum[hidden]{display:none}
 .masivos-tog td{background:#f8fafc;border-top:0}
 .masivos-panel>td{background:#f8fafc;padding:4px 12px 14px}
 .masivos{background:#fff;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:12px;overflow-x:auto}
@@ -797,8 +800,9 @@ function vCargos() {
    <input id="fQ" placeholder="Buscar comercio, cuenta, glosa" value="${esc(FILT.q)}" style="width:240px">
    <span class="muted small">${rows.length} cargos · ${clp(rows.reduce((a, c) => a + RES.get(c.id).amt, 0))}</span>
   </div>
+  <div class="selsum" id="selSum" hidden></div>
   <div class="card" style="padding:0;max-height:calc(100vh - 250px);overflow:auto"><table>
-  <tr><th style="width:28px"><input type="checkbox" id="selAll"></th><th>Fecha</th><th>Comercio / concepto</th><th>Tarjeta</th><th class="n">Monto</th><th class="n">CLP</th><th>Fuente</th><th>Cuenta · centro de costo</th><th>Estado</th></tr>`;
+  <tr><th style="width:28px"><input type="checkbox" id="selAll" title="Seleccionar o quitar todos"></th><th>Fecha</th><th>Comercio / concepto</th><th>Tarjeta</th><th class="n">Monto</th><th class="n">CLP</th><th>Fuente</th><th>Cuenta · centro de costo</th><th>Estado</th></tr>`;
   for (const c of rows) {
     const r = RES.get(c.id), k = cardById[c.card];
     const ln = r.lines.slice(0, 3).map(l => cuentaHtml(l, true)).join('<div style="height:4px"></div>') + (r.lines.length > 3 ? `<div class="muted">y ${r.lines.length - 3} líneas más</div>` : "");
@@ -1645,8 +1649,9 @@ function vDocs(k) {
   <div class="tabs"><button data-ft="all" class="${FT === "all" ? "on" : ""}">Todas (${docs.length})</button><button data-ft="sin" class="${FT === "sin" ? "on" : ""}">Pendientes (${n("sin")})</button><button data-ft="con" class="${FT === "con" ? "on" : ""}">Con cargo (${n("con")})</button><button data-ft="trf" class="${FT === "trf" ? "on" : ""}">Por nómina (${n("trf")})</button><button data-ft="notc" class="${FT === "notc" ? "on" : ""}">Sin tarjeta (${n("notc")})</button></div>
   <div class="toolbar"><input id="fQF" placeholder="Buscar" value="${esc(FQ)}" style="width:260px"><span class="muted small">${rows.length} ${K.us} · ${clp(rows.reduce((a, x) => a + (K.monto(x.d) || 0), 0))}</span>
     <button id="dSelNoTC" ${SELD.size ? "" : "hidden"}>Marcar ${SELD.size} como Sin tarjeta</button></div>
+  ${(() => { const sel = docs.filter(x => SELD.has(k + ":" + x.i)); return sel.length > 1 ? `<div class="selsum"><span><b>${sel.length}</b> ${K.us} seleccionadas</span><span>Total <b>${clp(sel.reduce((a, x) => a + (K.monto(x.d) || 0), 0))}</b></span><button class="lnk" id="selDClear">Quitar selección</button></div>` : ""; })()}
   <div class="card" style="padding:0;max-height:calc(100vh - 300px);overflow:auto"><table>
-  <tr><th style="width:28px"></th><th>Fecha</th><th>${k === "libro" ? "Proveedor" : "Rendición"}</th><th>${k === "libro" ? "Folio" : "Detalle"}</th><th class="n">Monto</th><th>Cargo de tarjeta o cartola</th><th>Estado</th></tr>`;
+  <tr><th style="width:28px">${rows.some(x => x.e === "sin") ? `<input type="checkbox" id="selAllD" data-k="${k}" title="Seleccionar o quitar todas" ${rows.filter(x => x.e === "sin").every(x => SELD.has(k + ":" + x.i)) ? "checked" : ""}>` : ""}</th><th>Fecha</th><th>${k === "libro" ? "Proveedor" : "Rendición"}</th><th>${k === "libro" ? "Folio" : "Detalle"}</th><th class="n">Monto</th><th>Cargo de tarjeta o cartola</th><th>Estado</th></tr>`;
   for (const {d, i, e} of rows) {
     const l = L.get(i), ky = k + ":" + i;
     h += `<tr class="click ${SELD.has(ky) ? "sel" : ""}" data-openf="${ky}"><td onclick="event.stopPropagation()">${e === "sin" ? `<input type="checkbox" data-seld="${ky}" ${SELD.has(ky) ? "checked" : ""}>` : ""}</td>
@@ -1784,8 +1789,13 @@ function bind() {
   if ($("#fCard")) $("#fCard").onchange = e => { FILT.card = e.target.value; render(); };
   if ($("#fFuente")) $("#fFuente").onchange = e => { FILT.fuente = e.target.value; render(); };
   if ($("#fQ")) $("#fQ").oninput = debounce(e => { FILT.q = e.target.value; render(); $("#fQ").focus(); const v = $("#fQ").value; $("#fQ").setSelectionRange(v.length, v.length); }, 250);
-  m.querySelectorAll("[data-sel]").forEach(cb => cb.onchange = () => { cb.checked ? SEL.add(cb.dataset.sel) : SEL.delete(cb.dataset.sel); cb.closest("tr").classList.toggle("sel", cb.checked); bulkBar(); });
-  if ($("#selAll")) $("#selAll").onchange = e => { chargeRows().forEach(c => e.target.checked ? SEL.add(c.id) : SEL.delete(c.id)); render(); };
+  m.querySelectorAll("[data-sel]").forEach(cb => cb.onchange = () => { cb.checked ? SEL.add(cb.dataset.sel) : SEL.delete(cb.dataset.sel); cb.closest("tr").classList.toggle("sel", cb.checked); bulkBar(); selSum(); });
+  // seleccionar todo: si ya están todas las filas visibles, el mismo clic las quita
+  if ($("#selAll")) $("#selAll").onchange = () => { const rs = chargeRows(), todas = rs.length && rs.every(c => SEL.has(c.id)); rs.forEach(c => todas ? SEL.delete(c.id) : SEL.add(c.id)); render(); };
+  if ($("#selAllD")) $("#selAllD").onchange = () => { const k = $("#selAllD").dataset.k, ks = [...m.querySelectorAll("[data-seld]")].map(cb => cb.dataset.seld), todas = ks.every(x => SELD.has(x));
+    ks.forEach(x => todas ? SELD.delete(x) : SELD.add(x)); render(); };
+  if ($("#selDClear")) $("#selDClear").onclick = () => { SELD.clear(); render(); };
+  selSum();
   m.querySelectorAll("[data-ajuste]").forEach(cb => cb.onchange = () => { S.cfg.incluirAjuste[cb.dataset.ajuste] = cb.checked; save(); render(); });
   m.querySelectorAll("[data-cfg]").forEach(i => i.onchange = () => { S.cfg[i.dataset.cfg] = i.value; save(); render(); });
   m.querySelectorAll("[data-cfgcard]").forEach(i => i.onchange = () => { const v = i.dataset.f === "rate" ? parseFloat(i.value) || 0 : i.value.trim(); S.cfg.cards[i.dataset.cfgcard][i.dataset.f] = v; save(); render(); });
@@ -1804,6 +1814,17 @@ function bind() {
   bulkBar();
 }
 function debounce(f, ms) { let t; return e => { clearTimeout(t); t = setTimeout(() => f(e), ms); }; }
+// resumen de la selección de cargos (más de una fila): cantidad y suma en CLP; también deja el "seleccionar todo" marcado o a medias
+function selSum() {
+  const el = $("#selSum"), all = $("#selAll");
+  if (all) { const rs = chargeRows(), n = rs.filter(c => SEL.has(c.id)).length; all.checked = !!rs.length && n === rs.length; all.indeterminate = n > 0 && n < rs.length; }
+  if (!el) return;
+  const ids = [...SEL].filter(id => RES.has(id));
+  el.hidden = ids.length < 2;
+  if (ids.length < 2) return;
+  el.innerHTML = `<span><b>${ids.length}</b> cargos seleccionados</span><span>Total <b>${clp(ids.reduce((a, id) => a + RES.get(id).amt, 0))}</b></span><button class="lnk" id="selClear">Quitar selección</button>`;
+  $("#selClear").onclick = () => { SEL.clear(); render(); };
+}
 function bulkBar() {
   const b = $("#bulk");
   if (VIEW !== "cargos" || !SEL.size) { b.classList.remove("on"); return; }
